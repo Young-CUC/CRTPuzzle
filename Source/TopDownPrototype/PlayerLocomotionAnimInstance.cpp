@@ -18,6 +18,10 @@ namespace
     struct FPlayerLocomotionNode : FAnimNode_Base
     {
         FAnimNode_SequencePlayer_Standalone Players[PoseCount];
+        UAnimSequence* TurnClip = nullptr;
+        float TurnTime = 0;
+        float TurnWeight = 1;
+        float UpperYaw = 0;
         int32 RequestedPose = 0;
         float BlendTime = 0.15f;
 
@@ -65,6 +69,20 @@ namespace
 
         virtual void Evaluate_AnyThread(FPoseContext& Output) override
         {
+            if (TurnClip)
+            {
+                FAnimationPoseData Data(Output);
+                TurnClip->GetAnimationPose(Data, FAnimExtractContext(double(TurnTime)));
+                if (TurnWeight < 1.f)
+                {
+                    FPoseContext Rest(Output);
+                    FAnimationPoseData RestData(Rest);
+                    TurnClip->GetAnimationPose(RestData, FAnimExtractContext(0.0));
+                    FAnimationRuntime::BlendTwoPosesTogetherInPlace(Data, RestData, TurnWeight);
+                }
+                ApplyUpperYaw(Output);
+                return;
+            }
             if (ActivePose == INDEX_NONE)
             {
                 Output.ResetToRefPose();
@@ -92,6 +110,24 @@ namespace
                 }
                 TotalWeight += Weight;
             }
+            ApplyUpperYaw(Output);
+        }
+
+        void ApplyUpperYaw(FPoseContext& Output) const
+        {
+            if (FMath::IsNearlyZero(UpperYaw)) return;
+            const FBoneContainer& Bones = Output.Pose.GetBoneContainer();
+            static const FName SpineName(TEXT("Spine"));
+            const auto Spine = Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(Bones.GetPoseBoneIndexForBoneName(SpineName)));
+            if (!Spine.IsValid()) return;
+            FQuat ParentRotation = FQuat::Identity;
+            for (auto Bone = Output.Pose.GetParentBoneIndex(Spine); Bone.IsValid(); Bone = Output.Pose.GetParentBoneIndex(Bone))
+            {
+                ParentRotation = Output.Pose[Bone].GetRotation() * ParentRotation;
+            }
+            const FVector LocalUp = ParentRotation.UnrotateVector(FVector::UpVector);
+            auto& Transform = Output.Pose[Spine];
+            Transform.SetRotation((FQuat(LocalUp, FMath::DegreesToRadians(UpperYaw)) * Transform.GetRotation()).GetNormalized());
         }
 
     private:
@@ -120,9 +156,16 @@ namespace
             {
                 return;
             }
+            Locomotion.TurnClip = nullptr;
+            Locomotion.UpperYaw = 0;
             const bool bMoving = Character->GetVelocity().SizeSquared2D() > FMath::Square(8.f);
             if (const ARangedGuard* Guard = Cast<ARangedGuard>(Character))
             {
+                Locomotion.TurnClip = Guard->bIsTurning ? Guard->TurnClip() : nullptr;
+                Locomotion.TurnTime = Guard->TurnTime;
+                Locomotion.TurnWeight = FMath::Abs(Guard->TurnAngle) / 90.f;
+                // Neutral two-hand pose points the local -Y barrel 3.67 degrees right of capsule +X.
+                Locomotion.UpperYaw = Guard->UpperBodyYaw - 3.67f;
                 Locomotion.Players[4].SetSequence(Guard->PistolIdle);
                 Locomotion.Players[5].SetSequence(Guard->PistolMove);
                 Locomotion.RequestedPose = bMoving ? 5 : 4;

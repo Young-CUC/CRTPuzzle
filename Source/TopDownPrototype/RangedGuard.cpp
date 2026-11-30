@@ -62,6 +62,10 @@ ARangedGuard::ARangedGuard()
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> Skin(TEXT("/Game/Character/KenneyCharacter/Materials/M_nobody"));
     static ConstructorHelpers::FObjectFinder<UAnimSequence> Idle(TEXT("/Game/Character/KenneyCharacter/Animations/A_Kenney_Pistol_Idle"));
     static ConstructorHelpers::FObjectFinder<UAnimSequence> Move(TEXT("/Game/Character/KenneyCharacter/Animations/A_Kenney_Pistol_Run"));
+    static ConstructorHelpers::FObjectFinder<UAnimSequence> Left(TEXT("/Game/Character/KenneyCharacter/Animations/A_Kenney_Pistol_TurnLeft90"));
+    static ConstructorHelpers::FObjectFinder<UAnimSequence> Right(TEXT("/Game/Character/KenneyCharacter/Animations/A_Kenney_Pistol_TurnRight90"));
+    TurnLeft = Left.Object;
+    TurnRight = Right.Object;
     PistolIdle = Idle.Object;
     PistolMove = Move.Object;
     GetMesh()->SetSkeletalMeshAsset(Body.Object);
@@ -174,12 +178,14 @@ void ARangedGuardController::OnPossess(APawn* InPawn)
     Super::OnPossess(InPawn);
     Guard = Cast<ARangedGuard>(InPawn);
     if (!Guard) return;
+    Senses->ForgetAll();
     Senses->OnTargetPerceptionUpdated.AddUniqueDynamic(this,&ARangedGuardController::Sensed);
     Player = nullptr;
     PlayerHealth = nullptr;
     bSight = bCanSeePlayer = false;
     PatrolIndex = FailedPoints = 0;
     NextAim = 0;
+    SeenYaw = Guard->GetActorRotation().Yaw;
     SetActorTickEnabled(true);
     ChangeGuardState(EGuardState::Patrol);
 }
@@ -192,6 +198,7 @@ void ARangedGuardController::DisableGuard()
     Senses->OnTargetPerceptionUpdated.RemoveDynamic(this,&ARangedGuardController::Sensed);
     if (IsValid(Guard))
     {
+        Guard->ReleaseTurn(false);
         CancelAim();
         Guard->ShowStatus(TEXT(""),FColor::White);
         Guard->SuspicionBar->SetVisibility(false);
@@ -213,7 +220,7 @@ void ARangedGuardController::Sensed(AActor* Actor, FAIStimulus Stimulus)
 {
     if (Actor != UGameplayStatics::GetPlayerPawn(this,0) || Stimulus.Type != UAISense::GetSenseID<UAISense_Sight>()) return;
     bSight = Stimulus.WasSuccessfullySensed();
-    if (!bSight && bCanSeePlayer)
+    if (!bSight && bCanSeePlayer && State != EGuardState::Combat)
     {
         bCanSeePlayer = false;
         LostAt = GetWorld()->GetTimeSeconds();
@@ -232,23 +239,82 @@ FHitResult ARangedGuardController::Trace(FVector Start, FVector End) const
 }
 bool ARangedGuardController::EyeClear() const
 {
-    if (!bSight || !IsValid(Player)) return false;
+    if (!IsValid(Player)) return false;
     const FVector Eyes = Guard->GetPawnViewLocation();
     const FVector Center = Player->GetActorLocation();
+    // An identified opponent stays visible from any bearing until cover breaks line of sight.
+    if (State == EGuardState::Combat) return Trace(Eyes, Center).GetActor() == Player;
+    if (!bSight) return false;
     const FVector Offset = Center - Eyes;
     const auto* Config = Senses->GetSenseConfig<UAISenseConfig_Sight>();
     if (!Config) return false;
     const float Range = bCanSeePlayer ? Config->LoseSightRadius : Config->SightRadius;
     if (Offset.SizeSquared() > FMath::Square(Range)) return false;
-    const float Facing = FVector::DotProduct(Guard->GetActorForwardVector(),Offset.GetSafeNormal());
+    const float Facing = FVector::DotProduct(FRotator(0,Guard->LookYawActual(),0).Vector(),Offset.GetSafeNormal2D());
     return Facing >= FMath::Cos(FMath::DegreesToRadians(Config->PeripheralVisionAngleDegrees))
         && Trace(Eyes,Center).GetActor() == Player;
 }
-void ARangedGuardController::Face(float Yaw)
+void ARangedGuardController::GetActorEyesViewPoint(FVector& Location, FRotator& Rotation) const
 {
-    const FRotator Rotation(0,Yaw,0);
-    Guard->SetActorRotation(Rotation);
-    SetControlRotation(Rotation);
+    Super::GetActorEyesViewPoint(Location, Rotation);
+    if (IsValid(Guard))
+    {
+        Location = Guard->GetPawnViewLocation();
+        Rotation = FRotator(0, Guard->LookYawActual(), 0);
+    }
+}
+
+void ARangedGuard::ReleaseTurn(bool bMoving)
+{
+    bIsTurning = false;
+    PendingSide = 0;
+    PendingTime = 0;
+    GetCharacterMovement()->bOrientRotationToMovement = bMoving;
+    if (bMoving) UpperBodyYaw = 0;
+}
+
+void ARangedGuard::UpdateLook(float Yaw, float Threshold, float Dt, bool bAllowStep, bool bAlign)
+{
+    DesiredLookYaw = FRotator::NormalizeAxis(Yaw);
+    float Error = FMath::FindDeltaAngleDegrees(GetActorRotation().Yaw, DesiredLookYaw);
+    const int32 Side = FMath::Abs(Error) > 179.5f ? TurnSide : (Error >= 0 ? 1 : -1);
+    if (!bIsTurning)
+    {
+        const bool bShouldStep = bAllowStep && !GetCharacterMovement()->bOrientRotationToMovement
+            && FMath::Abs(Error) > Threshold && GetVelocity().SizeSquared2D() < 25;
+        if (!bShouldStep || PendingSide != Side) PendingTime = 0;
+        PendingSide = bShouldStep ? Side : 0;
+        if (bShouldStep && (PendingTime += Dt) >= TurnDelay)
+        {
+            ++TurnInstance;
+            TurnSide = Side;
+            // End alignment at the captured scan center. Combat steps must also converge
+            // when the designer narrows the upper-body range.
+            TurnAngle = Side * (bAlign ? FMath::Min(90.f,FMath::Abs(Error)) :
+                FMath::Min(90.f,FMath::Abs(Error) + UpperLimit));
+            TurnTime = TurnProgress = PendingTime = 0;
+            bIsTurning = true;
+        }
+    }
+    if (bIsTurning)
+    {
+        UAnimSequence* Clip = TurnClip();
+        const float Duration = Clip ? Clip->GetPlayLength() : .6f;
+        TurnTime = FMath::Min(Duration, TurnTime + Dt);
+        const bool bDone = TurnTime >= Duration;
+        const float Progress = bDone ? 1.f : Clip ?
+            FMath::Clamp(Clip->EvaluateCurveData(TEXT("TurnProgress"), FAnimExtractContext(double(TurnTime))), TurnProgress, 1.f) :
+            FMath::SmoothStep(0.f, Duration, TurnTime);
+        AddActorWorldRotation(FRotator(0, TurnAngle * (Progress - TurnProgress), 0));
+        // Preserve the previous world aim as far as the torso can reach.
+        UpperBodyYaw -= TurnAngle * (Progress - TurnProgress);
+        TurnProgress = Progress;
+        bIsTurning = !bDone;
+    }
+    Error = FMath::FindDeltaAngleDegrees(GetActorRotation().Yaw, DesiredLookYaw);
+    if (FMath::Abs(Error) > 179.5f) Error = 180.f * Side;
+    const float Target = FMath::Clamp(Error, -UpperLimit, UpperLimit);
+    UpperBodyYaw = FMath::Clamp(FMath::FInterpConstantTo(UpperBodyYaw, Target, Dt, UpperDegreesPerSecond), -UpperLimit, UpperLimit);
 }
 void ARangedGuardController::CancelAim()
 {
@@ -265,9 +331,13 @@ void ARangedGuardController::ChangeGuardState(EGuardState Next)
     State = Next;
     const double Now = GetWorld()->GetTimeSeconds();
     Deadline = Now;
-    bHolding = bLooking = false;
+    bHolding = bLooking = bAligning = bPatrolTurn = false;
+    if (Next == EGuardState::Search || Next == EGuardState::Patrol) Guard->ReleaseTurn(false);
+    Guard->GetCharacterMovement()->bOrientRotationToMovement = false;
     if (Next == EGuardState::Patrol)
     {
+        Guard->UpperBodyYaw = 0;
+        Guard->DesiredLookYaw = Guard->GetActorRotation().Yaw;
         Suspicion = 0;
         bHasLastSeen = false;
         FailedPoints = 0;
@@ -290,24 +360,36 @@ void ARangedGuardController::MoveToGuardLocation(FVector Destination)
     if (Result.Code == EPathFollowingRequestResult::RequestSuccessful) MoveId = Result.MoveId;
     else MoveResult = Result.Code == EPathFollowingRequestResult::AlreadyAtGoal;
 }
+FAIRequestID ARangedGuardController::RequestMove(const FAIMoveRequest& Request, FNavPathSharedPtr Path)
+{
+    const FAIRequestID Id = Super::RequestMove(Request, Path);
+    if (Id.IsValid() && IsValid(Guard))
+    {
+        Guard->ReleaseTurn(true);
+        CancelAim();
+    }
+    return Id;
+}
 void ARangedGuardController::OnMoveCompleted(FAIRequestID Id,const FPathFollowingResult& Result)
 {
     Super::OnMoveCompleted(Id,Result);
+    if (IsValid(Guard) && GetMoveStatus() == EPathFollowingStatus::Idle) Guard->ReleaseTurn(false);
     if (MoveId.IsValid() && MoveId == Id)
     {
         MoveId = FAIRequestID::InvalidRequest;
         MoveResult = Result.IsSuccess();
     }
 }
-void ARangedGuardController::AdvanceRoute(double Now)
+void ARangedGuardController::AdvanceRoute(double Now, float Dt)
 {
     const int32 Count = Guard->PatrolPoints.Num();
-    if (!Count || bHolding || MoveId.IsValid()) return;
+    if (!Count || bHolding || MoveId.IsValid() || GetMoveStatus() == EPathFollowingStatus::Moving) return;
     if (MoveResult.IsSet())
     {
         bool Success = MoveResult.GetValue();
         MoveResult.Reset();
         FailedPoints = Success ? 0 : FailedPoints + 1;
+        Guard->ReleaseTurn(false);
         if ((!Success && FailedPoints >= Count) || (Success && Count == 1))
         {
             bHolding = true;
@@ -315,11 +397,27 @@ void ARangedGuardController::AdvanceRoute(double Now)
             return;
         }
         PatrolIndex = (PatrolIndex+1)%Count;
-        Deadline = Now + (Success ? Guard->PatrolWait : .25);
+        if (Success && IsValid(Guard->PatrolPoints[PatrolIndex]))
+        {
+            const FVector Next = Guard->PatrolPoints[PatrolIndex]->GetActorLocation() - Guard->GetActorLocation();
+            bPatrolTurn = FMath::Abs(FMath::FindDeltaAngleDegrees(Guard->GetActorRotation().Yaw, Next.Rotation().Yaw)) > 110;
+        }
+        Deadline = Now + (Success ? (bPatrolTurn ? Guard->PatrolWait : 0.f) : .25f);
     }
     if (Now < Deadline) return;
     PatrolIndex %= Count;
-    if (IsValid(Guard->PatrolPoints[PatrolIndex])) MoveToGuardLocation(Guard->PatrolPoints[PatrolIndex]->GetActorLocation());
+    if (IsValid(Guard->PatrolPoints[PatrolIndex]))
+    {
+        const FVector Destination = Guard->PatrolPoints[PatrolIndex]->GetActorLocation();
+        if (bPatrolTurn)
+        {
+            const float Yaw = (Destination - Guard->GetActorLocation()).Rotation().Yaw;
+            Guard->UpdateLook(Yaw, Guard->ObserveThreshold, Dt, true);
+            if (Guard->bIsTurning || FMath::Abs(FMath::FindDeltaAngleDegrees(Guard->GetActorRotation().Yaw,Yaw)) > Guard->ObserveThreshold) return;
+            bPatrolTurn = false;
+        }
+        MoveToGuardLocation(Destination);
+    }
     else MoveResult = false;
 }
 void ARangedGuardController::BeginLook(double Now)
@@ -327,25 +425,35 @@ void ARangedGuardController::BeginLook(double Now)
     MoveId = FAIRequestID::InvalidRequest;
     StopMovement();
     MoveResult.Reset();
-    bLooking = true;
+    Guard->ReleaseTurn(false);
+    ScanCenter = SeenYaw;
+    bAligning = bLooking = true;
     Deadline = Now + Guard->LookDuration;
 }
 void ARangedGuardController::Attack(double Now)
 {
     if (Aim == EGuardAim::Idle)
     {
-        if (Now < NextAim) return;
+        if (Now < NextAim || GetMoveStatus() == EPathFollowingStatus::Moving || Guard->bIsTurning ||
+            FMath::Abs(FMath::FindDeltaAngleDegrees(Guard->GetActorRotation().Yaw, Guard->DesiredLookYaw)) > Guard->UpperLimit) return;
         Aim = EGuardAim::Track;
         AimDeadline = Now + Guard->TrackingTime;
     }
-    if (Aim == EGuardAim::Track) Face(SeenYaw);
+    if (Aim == EGuardAim::Track && (Guard->bIsTurning || Guard->PendingSide != 0))
+    {
+        CancelAim();
+        return;
+    }
     const FVector Start = Guard->Muzzle->GetComponentLocation();
-    const FVector Direction = Aim == EGuardAim::Lock ? LockedDirection : (LastSeenLocation-Start).GetSafeNormal();
-    Guard->Muzzle->SetWorldRotation(Direction.Rotation());
+    const FRotator Target = (LastSeenLocation - Start).Rotation();
+    // The imported barrel points down local -Y. Use its evaluated yaw for the tracking beam.
+    const float BarrelYaw = (-Guard->GuardPistol->GetRightVector()).Rotation().Yaw;
+    const float AimError = FMath::Abs(FMath::FindDeltaAngleDegrees(BarrelYaw, Target.Yaw));
+    const FVector Direction = Aim == EGuardAim::Lock ? LockedDirection : FRotator(Target.Pitch, BarrelYaw, 0).Vector();
     const FVector Far = Start + Direction * Guard->ShotRange;
     auto Hit = Trace(Start,Far);
     const FVector End = Hit.bBlockingHit ? Hit.ImpactPoint : Far;
-    if (Aim == EGuardAim::Track && Now >= AimDeadline)
+    if (Aim == EGuardAim::Track && Now >= AimDeadline && AimError <= 5)
     {
         LockedDirection = Direction;
         Aim = EGuardAim::Lock;
@@ -390,7 +498,8 @@ void ARangedGuardController::Tick(float Dt)
     if (Seen)
     {
         LastSeenLocation = Player->GetActorLocation();
-        SeenYaw = (LastSeenLocation-Guard->GetActorLocation()).Rotation().Yaw;
+        const FVector Offset = LastSeenLocation - Guard->GetActorLocation();
+        if (Offset.SizeSquared2D() > KINDA_SMALL_NUMBER) SeenYaw = Offset.Rotation().Yaw;
         bHasLastSeen = true;
     }
     else if (bCanSeePlayer) { LostAt = Now; CancelAim(); }
@@ -401,7 +510,6 @@ void ARangedGuardController::Tick(float Dt)
     {
         if (Seen)
         {
-            Face(SeenYaw);
             if (PreviouslyVisible) Suspicion = FMath::Min(100.f,Suspicion + Guard->SuspicionGain*Dt);
             if (Suspicion >= 100) ChangeGuardState(EGuardState::Combat);
         }
@@ -412,23 +520,43 @@ void ARangedGuardController::Tick(float Dt)
             if (Suspicion <= 0) ChangeGuardState(EGuardState::Patrol);
         }
     }
+    if (State == EGuardState::Suspicious) Guard->UpdateLook(SeenYaw, Guard->ObserveThreshold, Dt, true);
     if (State == EGuardState::Search && Seen) ChangeGuardState(EGuardState::Combat);
     if (State == EGuardState::Combat)
     {
+        const FVector FromMuzzle = LastSeenLocation - Guard->Muzzle->GetComponentLocation();
+        const float AimYaw = Aim == EGuardAim::Lock ? LockedDirection.Rotation().Yaw :
+            Seen && FromMuzzle.SizeSquared2D() > KINDA_SMALL_NUMBER ? FromMuzzle.Rotation().Yaw : SeenYaw;
+        Guard->UpdateLook(AimYaw, Guard->UpperLimit, Dt, Aim != EGuardAim::Lock);
         if (Seen) Attack(Now);
         else if (Now-LostAt >= Guard->SearchDelay) ChangeGuardState(EGuardState::Search);
     }
     if (State == EGuardState::Search)
     {
         if (!bLooking && (MoveResult.IsSet() || Now >= Deadline)) BeginLook(Now);
-        if (bLooking)
+        if (bAligning)
+        {
+            Guard->UpdateLook(ScanCenter, 1.f, Dt, true, true);
+            if (!Guard->bIsTurning && Guard->GetVelocity().SizeSquared2D() < 25 &&
+                FMath::Abs(FMath::FindDeltaAngleDegrees(Guard->GetActorRotation().Yaw, ScanCenter)) <= 1.f)
+            {
+                bAligning = false;
+                Deadline = Now + Guard->LookDuration;
+            }
+        }
+        else if (bLooking)
         {
             const double Phase = 1.-(Deadline-Now)/FMath::Max(.01f,Guard->LookDuration);
-            Face(SeenYaw + 45*FMath::Sin(Phase*2*PI));
+            const float Scan = FMath::Clamp(1.35f * float(FMath::Sin(Phase*2*PI)), -1.f, 1.f);
+            Guard->UpdateLook(ScanCenter + Guard->UpperLimit * Scan, Guard->ObserveThreshold, Dt, false);
             if (Now >= Deadline) ChangeGuardState(EGuardState::Patrol);
         }
     }
-    if (State == EGuardState::Patrol) AdvanceRoute(Now);
+    if (State == EGuardState::Patrol) AdvanceRoute(Now, Dt);
+    if (Guard->GetCharacterMovement()->bOrientRotationToMovement && Guard->GetVelocity().SizeSquared2D() > 25)
+    {
+        Guard->DesiredLookYaw = Guard->GetVelocity().Rotation().Yaw;
+    }
     FString Label;
     FColor Color = FColor::White;
     if (State == EGuardState::Suspicious) { Label = FString::Printf(TEXT("? %d%%"),FMath::RoundToInt(Suspicion)); Color = FColor::Yellow; }
@@ -437,6 +565,24 @@ void ARangedGuardController::Tick(float Dt)
     if (Guard->bDebug)
     {
         Label += FString::Printf(TEXT(" %s %.0f"),*UEnum::GetValueAsString(State),Suspicion);
+        const FVector Eyes = Guard->GetPawnViewLocation();
+        const auto Arrow = [&](float Yaw, float Length, FColor Tint)
+        {
+            DrawDebugDirectionalArrow(GetWorld(), Eyes, Eyes + FRotator(0,Yaw,0).Vector()*Length, 15, Tint, false, -1, 0, 2);
+        };
+        Arrow(Guard->GetActorRotation().Yaw, 85, FColor::Blue);
+        Arrow(Guard->LookYawActual(), 140, FColor::Green);
+        Arrow(Guard->DesiredLookYaw, 115, FColor::Yellow);
+        if (State == EGuardState::Combat)
+        {
+            DrawDebugCircle(GetWorld(), Eyes, 100.f, 48, FColor::Cyan, false, -1, 0, 2,
+                FVector::ForwardVector, FVector::RightVector, false);
+        }
+        else if (const auto* Config = Senses->GetSenseConfig<UAISenseConfig_Sight>())
+        {
+            Arrow(Guard->LookYawActual()-Config->PeripheralVisionAngleDegrees, Config->SightRadius, FColor::Cyan);
+            Arrow(Guard->LookYawActual()+Config->PeripheralVisionAngleDegrees, Config->SightRadius, FColor::Cyan);
+        }
         if (bHasLastSeen) DrawDebugSphere(GetWorld(),LastSeenLocation,18,8,FColor::Cyan);
     }
     Guard->ShowStatus(Label,Color);
