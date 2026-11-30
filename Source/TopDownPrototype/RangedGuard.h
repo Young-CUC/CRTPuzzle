@@ -34,6 +34,27 @@ public:
     UPROPERTY(VisibleAnywhere, Category="Guard|Animation") TObjectPtr<UStaticMeshComponent> GuardPistol;
     UPROPERTY(EditDefaultsOnly, Category="Guard|Animation") TObjectPtr<UAnimSequence> PistolIdle;
     UPROPERTY(EditDefaultsOnly, Category="Guard|Animation") TObjectPtr<UAnimSequence> PistolMove;
+    UPROPERTY(EditDefaultsOnly, Category="Guard|Animation") TObjectPtr<UAnimSequence> TurnLeft;
+    UPROPERTY(EditDefaultsOnly, Category="Guard|Animation") TObjectPtr<UAnimSequence> TurnRight;
+    UPROPERTY(EditAnywhere, Category="Guard|Turning", meta=(ClampMin="1", ClampMax="80", Units="Degrees")) float UpperLimit = 45;
+    UPROPERTY(EditAnywhere, Category="Guard|Turning", meta=(ClampMin="45", ClampMax="89", Units="Degrees")) float ObserveThreshold = 60;
+    UPROPERTY(EditAnywhere, Category="Guard|Turning", meta=(ClampMin="0", Units="s")) float TurnDelay = .15f;
+    UPROPERTY(EditAnywhere, Category="Guard|Turning", meta=(ClampMin="1")) float UpperDegreesPerSecond = 240;
+    UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category="Guard|Turning") float UpperBodyYaw = 0;
+    UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category="Guard|Turning") float DesiredLookYaw = 0;
+    UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category="Guard|Turning") bool bIsTurning = false;
+    UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category="Guard|Turning") int32 TurnInstance = 0;
+    int32 TurnSide = 1;
+    float TurnTime = 0;
+    float TurnAngle = 0;
+    float TurnProgress = 0;
+    float PendingTime = 0;
+    int32 PendingSide = 0;
+    float LookYawActual() const { return GetActorRotation().Yaw + UpperBodyYaw; }
+    UAnimSequence* TurnClip() const { return TurnSide > 0 ? TurnRight.Get() : TurnLeft.Get(); }
+    UFUNCTION(BlueprintCallable, Category="Guard|Turning")
+    void UpdateLook(float Yaw, float Threshold, float Dt, bool bAllowStep, bool bAlign = false);
+    void ReleaseTurn(bool bMoving);
     UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category="Guard|Patrol") TArray<TObjectPtr<ATargetPoint>> PatrolPoints;
     UPROPERTY(EditAnywhere, Category="Guard|Movement") float PatrolSpeed = 160;
     UPROPERTY(EditAnywhere, Category="Guard|Movement") float SearchSpeed = 240;
@@ -78,6 +99,7 @@ public:
     virtual void OnPossess(APawn* Pawn) override;
     virtual void OnUnPossess() override;
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+    virtual FAIRequestID RequestMove(const FAIMoveRequest& Request, FNavPathSharedPtr Path) override;
     virtual void OnMoveCompleted(FAIRequestID Id, const FPathFollowingResult& Result) override;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Guard") EGuardState State = EGuardState::Patrol;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Guard") float Suspicion = 0;
@@ -95,14 +117,16 @@ private:
     void ChangeGuardState(EGuardState Next);
     void CancelAim();
     bool EyeClear() const;
-    void Face(float Yaw);
+    virtual void GetActorEyesViewPoint(FVector& Location, FRotator& Rotation) const override;
     void Attack(double Now);
     void MoveToGuardLocation(FVector Destination);
-    void AdvanceRoute(double Now);
+    void AdvanceRoute(double Now, float Dt);
     void BeginLook(double Now);
     FHitResult Trace(FVector Start, FVector End) const;
     EGuardAim Aim = EGuardAim::Idle;
     FVector LockedDirection;
+    bool bAligning = false, bPatrolTurn = false;
+    float ScanCenter = 0;
     float SeenYaw = 0;
     double LostAt = 0, Deadline = 0, AimDeadline = 0, NextAim = 0;
     int32 PatrolIndex = 0, FailedPoints = 0;

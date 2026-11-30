@@ -6,7 +6,7 @@
 
 1. 在墙后等守卫转身。守卫使用与玩家相同的 Kenney 角色，双手持枪的朝向指向视野正前方。从背面过缺口可以避开注意。
 2. 在守卫前方短暂探头。头顶的 **?**、黄色条和百分比表示怀疑值，迅速再探头会从保留值继续增长。
-3. 持续暴露至 **!**。细黄线跟踪，粗红线锁定。红线出现后横移可避开子弹。站定时每枪扣 20 HP。在 PIE 的 Outliner 中选择实际受控玩家，查看 **GuardTestHealth → Health**。
+3. 持续暴露至 **!**。此时守卫在 360° 内追踪已确认的玩家。只要视线畅通，即使绕到正后方或跑出射程，守卫也会保持仇恨。细黄线跟踪，粗红线锁定。红线出现后横移可避开这一枪。站定时每枪扣 20 HP。在 PIE 的 Outliner 中选择实际受控玩家，查看 **GuardTestHealth → Health**。
 4. 回到全高墙后，从另一端绕走。失去视线 0.8 秒后，守卫显示 **SEARCH**，走向最后目击点，左右张望 3 秒，再回原路线。开启守卫实例的 **Debug** 可显示记忆点、状态和命中日志。
 5. 在 PIE 中选中守卫实例，点击 **Debug Kill** 可中断其瞄准。重新 Play 会恢复初始生命和路线。
 
@@ -53,3 +53,59 @@
 | T10 可躲性 | 通过（机械与画面验证） | 关闭 Debug 后，向实际玩家角色施加正常移动输入，横移约 137 cm，成功躲过已锁定的一枪。另一次有渲染的 PIE 截图可见粗红线。真人首次游玩的可理解性尚未评估。 |
 
 本机实测记录在 `Saved/Logs/GuardCombatAcceptance.log`、`Saved/Logs/GuardPIE.log`，锁定画面在 `Saved/Screenshots/WindowsEditor/GuardLocked00000.png`。
+
+## PlayerTest 原地转身与上身瞄准（2026-11-30）
+
+打开 `/Game/Maps/PlayerTest` 点 Play。关卡原有的 `BP_RangedGuard` 实例通过其原生父类获得新行为。下表记录本次改动，前面的 T01～T10 是改动前的战斗基线。
+
+### 在关卡里复现
+
+- **R02 小角度观察**。在平地放一名巡逻点为空的守卫，面朝 +X。从正前方进入视野，然后移到身体右前约 30°。例如守卫相对坐标为原点时，玩家可站在 (350, 202) cm。枪和肩线应向右，脚尖保持朝 +X。开启实例的 **Guard → Debug**，蓝箭头是身体，绿箭头是实际观察方向，黄箭头是目标方向，青线是感知边界。与改动前的相同摆位对照，原来的 `Face` 在一帧内同时改写角色和控制器的 Yaw。直接把玩家放在 90° 处会超出初始视野。
+- **R03 左右换脚**。将守卫的 Patrol Points 临时设为 A、B 两点。在 B 观察它掉头，控制台输入 `slomo 0.25` 慢看脚掌与地面格线，结束输入 `slomo 1`。要单独观察指定侧，可在 Content Browser 打开下列左、右片段，或在独立测试会话中对站稳的守卫逐帧调用 `Update Look`，目标世界 Yaw 为初始 Yaw ±90°、Threshold 为 60、Dt 为帧间隔、Allow Step 开、Align 关。PIE 固定角测试先解除接管，再驱动此入口。
+- **R08 躲开锁定射击**。从 L 形掩体探头直到出现细黄线。粗红线亮起后沿垂直于线的方向横移，观察红线方向以及玩家 GuardTestHealth。再试一次，在红线亮起时退回全高墙后，线应消失，生命保持原值。
+
+### 转角、骨架与资产
+
+| 实际位置 | 本次用途 |
+|---|---|
+| `Content/Character/KenneyCharacter/Animations/A_Kenney_Pistol_TurnRight90.uasset` | 新右转，右脚先抬、左脚先支撑，后半段交换 |
+| `Content/Character/KenneyCharacter/Animations/A_Kenney_Pistol_TurnLeft90.uasset` | 新左转，左脚先抬、右脚先支撑，双手保持原有持枪姿势 |
+| `Source/TopDownPrototype/RangedGuard.h`、`Source/TopDownPrototype/RangedGuard.cpp` | 角色持有本次转步方向、实例编号、累计进度和角度。控制器沿用 Patrol、Suspicious、Combat、Search，管理观察意图、巡逻与攻击许可 |
+| `Source/TopDownPrototype/PlayerLocomotionAnimInstance.cpp` | 复用守卫当前的原生动画实例。在原有 DefaultSlot 的源姿势处采样全身转步，在 Spine 施加绕组件竖轴的偏转。双手、持枪和头部跟随，腿沿用下身姿势 |
+
+盘点项目动画、安装的 UE 5.8 模板及本机 Quaternius 动画库后，没有找到可用于这名守卫的左右原地换脚片段。两段新动画均从 `/Game/Character/KenneyCharacter/Animations/A_Kenney_Pistol_Idle` 的双手持枪姿势派生，源、目标均为 `/Game/Character/KenneyCharacter/SK_KenneyCharacter_Skeleton`。左右腿分别在同一骨架上烘焙，保留原姿势的持枪手。已有 `/Game/Character/KenneyCharacter/Retargeting/RTG_Quaternius_To_Kenney` 用于跨骨架素材，本次无需重定向。网格相对胶囊的 Yaw 为 −90°。实测持枪中立姿势的枪管局部 −Y 轴相对身体偏右约 3.67°，动画层已校准。
+
+采用任务书的 **B 路线**。每段 33 个采样姿势，时长 1.067 s，关闭根运动和循环。角色按片段时间读取累计曲线 `TurnProgress`，用与上一帧的差值转动 Actor；动画实例按同一时间采样。需要小角度对齐搜索中心时按本步角度缩小腿部姿势幅度。自然结束后脚保持新朝向，中断时保留已完成角度。移动中由 CharacterMovement 沿路径控制 Yaw，站定观察和射击锁定保持脚尖方向，只有换脚时由 Character 写入身体转角。
+
+**UE 压缩动画采样**。两段根骨水平位移和 Yaw 变化均为 0。按关卡比例 0.46 还原世界坐标，90° 右转支撑脚最大偏移 0.1233 cm，左转 0.1254 cm。左右摆脚最高各约 7.81 cm。首尾恢复同一持枪姿势，两手相对网格的动画位置变化均小于 0.0001 cm。这里的脚掌数据来自压缩片段逐帧采样，运行时另在实际俯视镜头中检查。
+
+### 实例调参
+
+| Details 分类与字段 | 当前值与单位 |
+|---|---|
+| Guard → Turning → Upper Limit | 45°，上身限幅、搜索半幅和战斗换脚阈值 |
+| Guard → Turning → Observe Threshold | 60°，普通观察换脚阈值 |
+| Guard → Turning → Turn Delay | 0.15 s；误差回到范围内或换侧时重新计时 |
+| Guard → Turning → Upper Degrees Per Second | 240°/s，上身跟踪速度 |
+| Guard → Movement | 站定速度门限 5 cm/s、巡逻掉头判定大于 110° 是代码常量。折返等待使用 Patrol Wait（1 s）；普通拐角直接发下一段移动。搜索到点并对齐后使用 Look Duration（3 s） |
+| Guard → Attack | 关卡实例沿用 Tracking Time 0.8 s、Lock Time 0.4 s、Cooldown 0.6 s。大转角先换脚，再给整轮预告。射程 1600 cm，单发伤害 20 HP |
+| Guard → Recognition | 延续原值，怀疑增长 60 点/s、下降 30 点/s、记忆保持 0.5 s、丢失视线后 0.8 s 进入搜索 |
+
+### 本次 UE 5.8 验收
+
+Editor Development 模块构建成功。测试会话在内存中编译守卫与控制器蓝图，再在 PlayerTest 启动带渲染的 PIE。固定点、临时墙、附加守卫及测试路线均限于测试会话。
+
+| 用例 | 结果 | 操作与实测 |
+|---|---|---|
+| R01 | 通过 | +179° 看向 −179°，上身只转 +2°。先看 +25°，再把玩家移至守卫的相同 XY、不同高度，目标 Yaw 保持 +25°。 |
+| R02 | 通过 | 固定目标 ±30°、±45° 时身体均为 0°，实测枪管水平方向误差小于 0.002°。真实搜索覆盖 −45°～+45°，两端各停约 0.70 s，扫描采样约 2.98 s，身体转角和新增转步次数均为 0。 |
+| R03 | 通过 | 在地面格线上右转 90° 再左转 90°，两次各播放一步，身体最终分别为 90.00°、0.00°。压缩片段支撑脚漂移见上。 |
+| R04 | 通过 | 固定点在 59°、61° 间每 0.05 s 交替，未新增转步。正后方稳定目标连续完成两步。 |
+| R05 | 通过 | 关卡实例临时走 A→B→C→B→A。B 为直角，出弯沿路径继续；C 折返时完成两步，换脚阶段采样的最大平面速度为 0 cm/s。 |
+| R06 | 通过 | 搜索玩家放在身体右侧 70°，头肩转到 +45° 时，全高墙阻挡确认，记忆位置变化 0 cm。移开墙后，同一位置触发 Combat。 |
+| R07 | 通过 | 目标在右 25° 时身体保持 0°；移至右 50° 后身体转至 90°，上身回指目标，完整预告后单发扣 20 HP。正面首枪在进入 Combat 后约 1.2 s 发出。 |
+| R08 | 通过 | 锁定期间横移，亮线前后方向相同，玩家生命保持。另一次在锁定期间遮住视线，亮线取消，玩家生命保持。枪管水平轴决定跟踪线，锁定后亮线与命中检测取同一世界方向及当前枪口起点。 |
+| R09 | 通过 | 解除接管、发出新的 MoveTo、死亡三种情况均立即结束转步，保留当帧角度。两名守卫同时收到相反请求，各自抵达 +90°、−90°，标记均释放。 |
+| R10 | 通过 | 按实际游戏帧间隔驱动，同一正后方目标在正常运行和限至约 10 fps 时均为两步，累计角度为 180°。关闭调试，用关卡实际相机检查只转上身和换脚中段。 |
+
+本机可核对 `Saved/Logs/GuardTurnPIE.log`（主用例）、`Saved/Logs/GuardTurnScanPIE.log`（完整扫描、双守卫）、`Saved/Logs/TurnInspect.log`（压缩资产及实例参数）和 `Saved/Logs/GuardTurnSideBuild.log`（编译）。截图位于 `Saved/Screenshots/WindowsEditor/TurnLook30*.png` 与 `TurnStep90*.png`。运行前已打开工程的编辑器可能仍加载旧模块，重新打开工程后可使用本次构建。
