@@ -10,6 +10,7 @@
 class UAISenseConfig_Sight;
 class UAnimSequence;
 class UTextRenderComponent;
+class UNiagaraComponent;
 UENUM(BlueprintType)
 enum class EGuardState : uint8 { Patrol, Suspicious, Combat, Search };
 enum class EGuardAim { Idle, Track, Lock };
@@ -21,6 +22,7 @@ class UGuardTestHealth : public UActorComponent
 public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Health") float Health = 100;
     virtual void BeginPlay() override;
+    static UGuardTestHealth* FindOrAdd(AActor* Actor);
     UFUNCTION() void Damaged(AActor* Actor, float Amount, const UDamageType* Type, AController* InstigatorController, AActor* Source);
 };
 
@@ -40,12 +42,15 @@ public:
     UPROPERTY(EditAnywhere, Category="Guard|Turning", meta=(ClampMin="45", ClampMax="89", Units="Degrees")) float ObserveThreshold = 60;
     UPROPERTY(EditAnywhere, Category="Guard|Turning", meta=(ClampMin="0", Units="s")) float TurnDelay = .15f;
     UPROPERTY(EditAnywhere, Category="Guard|Turning", meta=(ClampMin="1")) float UpperDegreesPerSecond = 240;
+    UPROPERTY(EditAnywhere, Category="Guard|Turning", meta=(ClampMin="0.08", Units="s")) float CombatStepDuration = .18f;
+    UPROPERTY(EditAnywhere, Category="Guard|Turning", meta=(ClampMin="1")) float CombatAimDegreesPerSecond = 1080.f;
     UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category="Guard|Turning") float UpperBodyYaw = 0;
     UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category="Guard|Turning") float DesiredLookYaw = 0;
     UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category="Guard|Turning") bool bIsTurning = false;
     UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category="Guard|Turning") int32 TurnInstance = 0;
     int32 TurnSide = 1;
     float TurnTime = 0;
+    float StepPhase = 0;
     float TurnAngle = 0;
     float TurnProgress = 0;
     float PendingTime = 0;
@@ -53,7 +58,7 @@ public:
     float LookYawActual() const { return GetActorRotation().Yaw + UpperBodyYaw; }
     UAnimSequence* TurnClip() const { return TurnSide > 0 ? TurnRight.Get() : TurnLeft.Get(); }
     UFUNCTION(BlueprintCallable, Category="Guard|Turning")
-    void UpdateLook(float Yaw, float Threshold, float Dt, bool bAllowStep, bool bAlign = false);
+    void UpdateLook(float Yaw, float Threshold, float Dt, bool bAllowStep, bool bAlign = false, bool bCombatPace = false);
     void ReleaseTurn(bool bMoving);
     UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category="Guard|Patrol") TArray<TObjectPtr<ATargetPoint>> PatrolPoints;
     UPROPERTY(EditAnywhere, Category="Guard|Movement") float PatrolSpeed = 160;
@@ -74,19 +79,16 @@ public:
     UPROPERTY(EditAnywhere, Category="Guard") bool bDebug = false;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly) TObjectPtr<UGuardTestHealth> Vitals;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly) TObjectPtr<USceneComponent> Muzzle;
-    UPROPERTY(VisibleAnywhere) TObjectPtr<UStaticMeshComponent> Beam;
+    UPROPERTY(VisibleAnywhere) TObjectPtr<UNiagaraComponent> AimEffect;
+    bool bBeamWasLocked = false;
     UPROPERTY(VisibleAnywhere) TObjectPtr<UTextRenderComponent> Status;
     UPROPERTY(VisibleAnywhere) TObjectPtr<UStaticMeshComponent> SuspicionBar;
     UPROPERTY() TObjectPtr<UMaterialInterface> Yellow;
     UPROPERTY() TObjectPtr<UMaterialInterface> Red;
     UFUNCTION(BlueprintCallable, CallInEditor, Category="Guard|Debug") void DebugKill();
-    void ShowBeam(FVector End, bool Locked);
+    void ShowBeam(FVector End, FVector Direction, bool Locked);
     void ShowStatus(const FString& Label, FColor Color);
-    UPROPERTY() TObjectPtr<UStaticMeshComponent> Tracer;
-    UPROPERTY() TObjectPtr<UStaticMeshComponent> Impact;
-    FTimerHandle FeedbackTimer;
-    void HideShotFeedback();
-    void ShotFeedback(const FHitResult& Hit, FVector End, bool HitPlayer);
+
 };
 
 UCLASS()
