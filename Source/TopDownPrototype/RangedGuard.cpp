@@ -1,4 +1,4 @@
-﻿#include "RangedGuard.h"
+#include "RangedGuard.h"
 #include "PistolShot.h"
 #include "NiagaraComponent.h"
 #include "NiagaraSystem.h"
@@ -18,6 +18,8 @@
 #include "DrawDebugHelpers.h"
 #include "TimerManager.h"
 #include "Navigation/PathFollowingComponent.h"
+#include "NavigationSystem.h"
+#include "NavigationData.h"
 #include "Perception/AIPerceptionComponent.h"
 #include "Perception/AISenseConfig_Sight.h"
 #include "Perception/AISense_Sight.h"
@@ -104,10 +106,11 @@ ARangedGuard::ARangedGuard()
         FVector(-.010303,-.080472,-.050854), FVector(.0065)));
     Muzzle = CreateDefaultSubobject<USceneComponent>("Muzzle");
     Muzzle->SetupAttachment(GuardPistol);
-    Muzzle->SetRelativeLocation(FVector(0,-26,6));
+    // Center of the front barrel ring in SM_KenneyPistol mesh coordinates.
+    Muzzle->SetRelativeLocationAndRotation(FVector(0, -26.01, 1.317), FRotator(0, -90, 0));
     AimEffect = CreateDefaultSubobject<UNiagaraComponent>("AimEffect");
-    AimEffect->SetupAttachment(RootComponent);
-    AimEffect->SetAbsolute(true, true, true);
+    AimEffect->SetupAttachment(Muzzle);
+    AimEffect->SetAbsolute(false, true, true);
     AimEffect->SetAutoActivate(false);
     static ConstructorHelpers::FObjectFinder<UNiagaraSystem> AimAsset(TEXT("/Game/VFX/Niagara/NS_Beam_Aim_Pistol"));
     AimEffect->SetAsset(AimAsset.Object);
@@ -125,17 +128,24 @@ ARangedGuard::ARangedGuard()
 void ARangedGuard::PostRegisterAllComponents()
 {
     Super::PostRegisterAllComponents();
-    // Placed instances saved with the blockout gun can still have the capsule as their muzzle parent.
-    if (IsValid(Muzzle) && IsValid(GuardPistol) && Muzzle->GetAttachParent() != GuardPistol)
+    if (!IsValid(GuardPistol) || !IsValid(Muzzle) || !IsValid(AimEffect)) return;
+    // Older placed guards can retain serialized component parents and offsets.
+    if (GuardPistol->GetAttachParent() != GetMesh() || GuardPistol->GetAttachSocketName() != TEXT("RightHand"))
     {
-        Muzzle->AttachToComponent(GuardPistol, FAttachmentTransformRules::SnapToTargetIncludingScale);
-        Muzzle->SetRelativeLocation(GetDefault<ARangedGuard>()->Muzzle->GetRelativeLocation());
+        GuardPistol->AttachToComponent(GetMesh(), FAttachmentTransformRules::KeepRelativeTransform, TEXT("RightHand"));
+        GuardPistol->SetRelativeTransform(GetDefault<ARangedGuard>()->GuardPistol->GetRelativeTransform());
     }
+    Muzzle->AttachToComponent(GuardPistol, FAttachmentTransformRules::KeepRelativeTransform);
+    Muzzle->SetRelativeTransform(GetDefault<ARangedGuard>()->Muzzle->GetRelativeTransform());
+    AimEffect->AttachToComponent(Muzzle, FAttachmentTransformRules::KeepRelativeTransform);
+    AimEffect->SetAbsolute(false, true, true);
+    AimEffect->SetRelativeTransform(FTransform::Identity);
+    AimEffect->AddTickPrerequisiteComponent(GetMesh());
 }
 void ARangedGuard::ShowBeam(FVector End, FVector Direction, bool Locked)
 {
     const FVector Start = Muzzle->GetComponentLocation();
-    AimEffect->SetWorldLocationAndRotation(Start, Direction.Rotation());
+    AimEffect->SetWorldRotation(Direction.Rotation());
     AimEffect->SetVariableVec3(TEXT("User.AimOffset"), End - Start);
     AimEffect->SetVariableLinearColor(TEXT("User.AimColor"),
         Locked ? FLinearColor(12.f, 0.f, 0.f) : FLinearColor(6.f, 4.f, 0.f));
@@ -195,6 +205,7 @@ void ARangedGuardController::DisableGuard()
     Senses->OnTargetPerceptionUpdated.RemoveDynamic(this,&ARangedGuardController::Sensed);
     if (IsValid(Guard))
     {
+        StopOrbit();
         Guard->ReleaseTurn(false);
         CancelAim();
         Guard->ShowStatus(TEXT(""),FColor::White);
@@ -334,6 +345,7 @@ void ARangedGuardController::ChangeGuardState(EGuardState Next)
     ClearFocus(EAIFocusPriority::Gameplay);
     CancelAim();
     State = Next;
+    StopOrbit();
     const double Now = GetWorld()->GetTimeSeconds();
     Deadline = Now;
     bHolding = bLooking = bAligning = bPatrolTurn = false;
@@ -347,6 +359,10 @@ void ARangedGuardController::ChangeGuardState(EGuardState Next)
         bHasLastSeen = false;
         FailedPoints = 0;
         Guard->GetCharacterMovement()->MaxWalkSpeed = Guard->PatrolSpeed;
+    }
+    else if (Next == EGuardState::Combat)
+    {
+        Guard->GetCharacterMovement()->MaxWalkSpeed = Guard->CombatMoveSpeed;
     }
     else if (Next == EGuardState::Search)
     {
@@ -370,7 +386,7 @@ FAIRequestID ARangedGuardController::RequestMove(const FAIMoveRequest& Request, 
     const FAIRequestID Id = Super::RequestMove(Request, Path);
     if (Id.IsValid() && IsValid(Guard))
     {
-        Guard->ReleaseTurn(true);
+        Guard->ReleaseTurn(!Request.CanStrafe());
         CancelAim();
     }
     return Id;
@@ -448,13 +464,15 @@ void ARangedGuardController::Attack(double Now)
     {
         CancelAim();
         if (!EyeClear()) return;
-        NextAim = Now + Guard->Cooldown;
-        APistolShot::Fire(Guard, Start, LockedDirection, Guard->ShotRange, Guard->ShotDamage);
+        const float Variation = FMath::Max(0.f, Guard->CooldownVariation);
+        NextAim = Now + FMath::Max(0.f, Guard->Cooldown + FMath::FRandRange(-Variation, Variation));
+        APistolShot::Fire(Guard, Start, LockedDirection, Guard->ShotRange, Guard->ShotDamage, Guard->GetMesh(), Guard->RecoilPitch);
+        if (PlayerHealth->Health > 0 && Now < NextAim) BeginOrbit();
         return;
     }
     const FRotator Target = (LastSeenLocation - Start).Rotation();
     // The imported barrel points down local -Y. Use its evaluated yaw for the tracking beam.
-    const float BarrelYaw = (-Guard->GuardPistol->GetRightVector()).Rotation().Yaw;
+    const float BarrelYaw = Guard->Muzzle->GetForwardVector().Rotation().Yaw;
     const float AimError = FMath::Abs(FMath::FindDeltaAngleDegrees(BarrelYaw, Target.Yaw));
     const FVector Direction = Aim == EGuardAim::Lock ? LockedDirection : FRotator(Target.Pitch, BarrelYaw, 0).Vector();
     const FVector Far = Start + Direction * Guard->ShotRange;
@@ -471,6 +489,94 @@ void ARangedGuardController::Attack(double Now)
     }
     Guard->ShowBeam(End,Direction,Aim == EGuardAim::Lock);
 }
+void ARangedGuardController::BeginOrbit()
+{
+    OrbitCenter = LastSeenLocation;
+    const FVector Offset = Guard->GetActorLocation() - OrbitCenter;
+    OrbitRadius = Offset.Size2D();
+    const FVector Tangent(-Offset.Y, Offset.X, 0);
+    // Both arcs are equidistant from a stationary player. Prefer the side away
+    // from their travel, using their facing as a tie-breaker when they stand still.
+    FVector Travel = Player->GetVelocity().GetSafeNormal2D();
+    if (Travel.IsNearlyZero()) Travel = Player->GetActorForwardVector().GetSafeNormal2D();
+    const double Approach = FVector::DotProduct(Tangent.GetSafeNormal(), Travel);
+    OrbitSide = FMath::IsNearlyZero(Approach, .01) ? (FMath::RandBool() ? 1 : -1) : (Approach > 0 ? -1 : 1);
+    Guard->ReleaseTurn(false);
+    Guard->UpperBodyYaw = 0;
+    UpdateOrbit(true, GetWorld()->GetDeltaSeconds());
+}
+
+void ARangedGuardController::StopOrbit()
+{
+    if (OrbitRadius <= 0) return;
+    OrbitRadius = 0;
+    Guard->ConsumeMovementInputVector();
+    Guard->GetCharacterMovement()->StopMovementImmediately();
+}
+
+void ARangedGuardController::UpdateOrbit(bool bTargetVisible, float Dt)
+{
+    const FVector Feet = Guard->GetNavAgentLocation();
+    const FVector Bearing = (LastSeenLocation - Feet).GetSafeNormal2D();
+    if (!Bearing.IsNearlyZero())
+    {
+        Guard->DesiredLookYaw = Bearing.Rotation().Yaw;
+        Guard->SetActorRotation(FRotator(0, Guard->DesiredLookYaw, 0));
+    }
+    const float Speed = Guard->CombatMoveSpeed;
+    if (!bTargetVisible || Speed <= 0 || OrbitRadius < 1.f) return;
+
+    auto* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
+    const auto* Data = Nav ? Nav->GetNavDataForProps(Guard->GetNavAgentPropertiesRef(), Feet) : nullptr;
+    if (!Data) return;
+    const FVector Radial = (Feet - OrbitCenter).GetSafeNormal2D() * OrbitRadius;
+    const auto PointOnArc = [&](float Distance)
+    {
+        const float Angle = FMath::RadiansToDegrees(Distance / OrbitRadius) * OrbitSide;
+        FVector Point = OrbitCenter + Radial.RotateAngleAxis(Angle, FVector::UpVector);
+        Point.Z = Feet.Z;
+        return Point;
+    };
+
+    // Test a short stretch of the actual arc. Nav clearance handles walls and
+    // ledges, while the capsule sweep also sees obstacles added during play.
+    const auto* Capsule = Guard->GetCapsuleComponent();
+    const FCollisionShape Hull = Capsule->GetCollisionShape(-2.f);
+    const FCollisionQueryParams Params(SCENE_QUERY_STAT(GuardOrbit), false, Guard);
+    const FCollisionResponseParams Responses(Capsule->GetCollisionResponseToChannels());
+    const FVector BodyOffset = Guard->GetActorLocation() - Feet;
+    const float Step = Speed * FMath::Max(.12f, Dt);
+    for (int32 SideAttempt = 0; SideAttempt < 2; ++SideAttempt)
+    {
+        FVector From = Feet;
+        bool bClear = true;
+        for (int32 Sample = 1; Sample <= 3; ++Sample)
+        {
+            const FVector To = PointOnArc(Step * Sample);
+            FNavLocation Ground;
+            FVector Hit;
+            if (!Nav->ProjectPointToNavigation(To, Ground, FVector(8, 8, 80), Data)
+                || FVector::DistSquared2D(To, Ground.Location) > FMath::Square(5.f)
+                || Data->Raycast(From, Ground.Location, Hit, nullptr, this)
+                || GetWorld()->SweepTestByChannel(From + BodyOffset, Ground.Location + BodyOffset,
+                    FQuat::Identity, Capsule->GetCollisionObjectType(), Hull, Params, Responses))
+            {
+                bClear = false;
+                break;
+            }
+            From = Ground.Location;
+        }
+        if (bClear)
+        {
+            const FVector Next = PointOnArc(FMath::Max(1.f, Speed * Dt));
+            Guard->AddMovementInput((Next - Feet).GetSafeNormal2D());
+            return;
+        }
+        OrbitSide = -OrbitSide;
+    }
+    Guard->GetCharacterMovement()->StopMovementImmediately();
+}
+
 void ARangedGuardController::Tick(float Dt)
 {
     Super::Tick(Dt);
@@ -515,8 +621,13 @@ void ARangedGuardController::Tick(float Dt)
     }
     if (State == EGuardState::Suspicious) Guard->UpdateLook(SeenYaw, Guard->ObserveThreshold, Dt, true);
     if (State == EGuardState::Search && Seen) ChangeGuardState(EGuardState::Combat);
-    if (State == EGuardState::Combat)
+    if (State == EGuardState::Combat && !Seen && Now - LostAt >= Guard->SearchDelay)
+        ChangeGuardState(EGuardState::Search);
+    if (State == EGuardState::Combat && Now < NextAim)
+        UpdateOrbit(Seen, Dt);
+    else if (State == EGuardState::Combat)
     {
+        StopOrbit();
         float AimYaw = SeenYaw;
         if (Aim == EGuardAim::Lock) AimYaw = LockedDirection.Rotation().Yaw;
         else if (Seen)
@@ -525,7 +636,7 @@ void ARangedGuardController::Tick(float Dt)
             // muzzle to steer the next frame overshoots badly when the player is close.
             const FVector Pivot = Guard->GetMesh()->GetSocketLocation(TEXT("Spine"));
             const FVector ToTarget = LastSeenLocation - Pivot;
-            const FVector BarrelForward = -Guard->GuardPistol->GetRightVector();
+            const FVector BarrelForward = Guard->Muzzle->GetForwardVector();
             const FVector BarrelRight = FVector::CrossProduct(FVector::UpVector, BarrelForward.GetSafeNormal2D());
             const float Lateral = FVector::DotProduct(Guard->Muzzle->GetComponentLocation() - Pivot, BarrelRight);
             const float Radius = ToTarget.Size2D();
@@ -538,7 +649,6 @@ void ARangedGuardController::Tick(float Dt)
         }
         Guard->UpdateLook(AimYaw, Guard->UpperLimit, Dt, Aim != EGuardAim::Lock, false, true);
         if (Seen) Attack(Now);
-        else if (Now-LostAt >= Guard->SearchDelay) ChangeGuardState(EGuardState::Search);
     }
     if (State == EGuardState::Search)
     {

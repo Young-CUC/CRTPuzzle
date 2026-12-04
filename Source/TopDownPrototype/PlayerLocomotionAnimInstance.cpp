@@ -22,6 +22,7 @@ namespace
         float TurnTime = 0;
         float TurnWeight = 1;
         float UpperYaw = 0;
+        float RecoilPitch = 0;
         int32 RequestedPose = 0;
         float BlendTime = 0.15f;
 
@@ -80,7 +81,7 @@ namespace
                     TurnClip->GetAnimationPose(RestData, FAnimExtractContext(0.0));
                     FAnimationRuntime::BlendTwoPosesTogetherInPlace(Data, RestData, TurnWeight);
                 }
-                ApplyUpperYaw(Output);
+                ApplyUpperBodyRotation(Output);
                 return;
             }
             if (ActivePose == INDEX_NONE)
@@ -110,12 +111,12 @@ namespace
                 }
                 TotalWeight += Weight;
             }
-            ApplyUpperYaw(Output);
+            ApplyUpperBodyRotation(Output);
         }
 
-        void ApplyUpperYaw(FPoseContext& Output) const
+        void ApplyUpperBodyRotation(FPoseContext& Output) const
         {
-            if (FMath::IsNearlyZero(UpperYaw)) return;
+            if (FMath::IsNearlyZero(UpperYaw) && FMath::IsNearlyZero(RecoilPitch)) return;
             const FBoneContainer& Bones = Output.Pose.GetBoneContainer();
             static const FName SpineName(TEXT("Spine"));
             const auto Spine = Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(Bones.GetPoseBoneIndexForBoneName(SpineName)));
@@ -125,9 +126,11 @@ namespace
             {
                 ParentRotation = Output.Pose[Bone].GetRotation() * ParentRotation;
             }
-            const FVector LocalUp = ParentRotation.UnrotateVector(FVector::UpVector);
+            // The Kenney mesh faces +Y, so positive rotation about mesh +X raises both hands.
+            const FQuat Rotation = FQuat(FVector::UpVector, FMath::DegreesToRadians(UpperYaw))
+                * FQuat(FVector::ForwardVector, FMath::DegreesToRadians(RecoilPitch));
             auto& Transform = Output.Pose[Spine];
-            Transform.SetRotation((FQuat(LocalUp, FMath::DegreesToRadians(UpperYaw)) * Transform.GetRotation()).GetNormalized());
+            Transform.SetRotation((ParentRotation.Inverse() * Rotation * ParentRotation * Transform.GetRotation()).GetNormalized());
         }
 
     private:
@@ -158,6 +161,7 @@ namespace
             }
             Locomotion.TurnClip = nullptr;
             Locomotion.UpperYaw = 0;
+            Locomotion.RecoilPitch = CastChecked<UPlayerLocomotionAnimInstance>(Instance)->GetPistolRecoilPitch();
             const bool bMoving = Character->GetVelocity().SizeSquared2D() > FMath::Square(8.f);
             if (const ARangedGuard* Guard = Cast<ARangedGuard>(Character))
             {
@@ -168,6 +172,7 @@ namespace
                 Locomotion.UpperYaw = Guard->UpperBodyYaw - 3.67f;
                 Locomotion.Players[4].SetSequence(Guard->PistolIdle);
                 Locomotion.Players[5].SetSequence(Guard->PistolMove);
+                Locomotion.Players[5].SetPlayRate(Guard->GetVelocity().Size2D() / FMath::Max(1.f, Guard->RunReferenceSpeed));
                 Locomotion.RequestedPose = bMoving ? 5 : 4;
                 return;
             }
@@ -192,6 +197,22 @@ namespace
         FPlayerLocomotionNode Locomotion;
         FAnimNode_Slot Slot;
     };
+}
+
+void UPlayerLocomotionAnimInstance::PlayPistolRecoil(float Pitch)
+{
+    RecoilStartPitch = GetPistolRecoilPitch();
+    RecoilPeakPitch = Pitch;
+    RecoilStartTime = GetWorld()->GetTimeSeconds();
+}
+
+float UPlayerLocomotionAnimInstance::GetPistolRecoilPitch() const
+{
+    if (RecoilStartTime < 0.) return 0.f;
+    const float Age = GetWorld()->GetTimeSeconds() - RecoilStartTime;
+    if (Age < .05f)
+        return FMath::Lerp(RecoilStartPitch, RecoilPeakPitch, FMath::SmoothStep(0.f, .05f, Age));
+    return RecoilPeakPitch * (1.f - FMath::SmoothStep(.05f, .22f, Age));
 }
 
 FAnimInstanceProxy* UPlayerLocomotionAnimInstance::CreateAnimInstanceProxy()

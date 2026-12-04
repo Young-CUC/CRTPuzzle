@@ -61,8 +61,11 @@ public:
     void UpdateLook(float Yaw, float Threshold, float Dt, bool bAllowStep, bool bAlign = false, bool bCombatPace = false);
     void ReleaseTurn(bool bMoving);
     UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category="Guard|Patrol") TArray<TObjectPtr<ATargetPoint>> PatrolPoints;
-    UPROPERTY(EditAnywhere, Category="Guard|Movement") float PatrolSpeed = 160;
-    UPROPERTY(EditAnywhere, Category="Guard|Movement") float SearchSpeed = 240;
+    // Planted toe travel of A_Kenney_Pistol_Run at the default mesh scale (0.46).
+    UPROPERTY(EditDefaultsOnly, Category="Guard|Animation", meta=(ClampMin="1", Units="cm/s")) float RunReferenceSpeed = 353.f;
+    UPROPERTY(EditAnywhere, Category="Guard|Movement") float PatrolSpeed = 240;
+    UPROPERTY(EditAnywhere, Category="Guard|Movement") float SearchSpeed = 350;
+    UPROPERTY(EditAnywhere, Category="Guard|Movement", meta=(ClampMin="0", Units="cm/s")) float CombatMoveSpeed = 150;
     UPROPERTY(EditAnywhere, Category="Guard|Movement") float ArrivalRadius = 60;
     UPROPERTY(EditAnywhere, Category="Guard|Movement") float PatrolWait = 1;
     UPROPERTY(EditAnywhere, Category="Guard|Movement") float SearchTimeout = 6;
@@ -73,9 +76,11 @@ public:
     UPROPERTY(EditAnywhere, Category="Guard|Recognition") float SearchDelay = .8f;
     UPROPERTY(EditAnywhere, Category="Guard|Attack") float TrackingTime = .8f;
     UPROPERTY(EditAnywhere, Category="Guard|Attack") float LockTime = .4f;
-    UPROPERTY(EditAnywhere, Category="Guard|Attack") float Cooldown = .6f;
+    UPROPERTY(EditAnywhere, Category="Guard|Attack", meta=(ClampMin="0", Units="s")) float Cooldown = 1.5f;
+    UPROPERTY(EditAnywhere, Category="Guard|Attack", meta=(ClampMin="0", Units="s")) float CooldownVariation = .2f;
     UPROPERTY(EditAnywhere, Category="Guard|Attack") float ShotRange = 1600;
     UPROPERTY(EditAnywhere, Category="Guard|Attack") float ShotDamage = 20;
+    UPROPERTY(EditAnywhere, Category="Guard|Animation", meta=(ClampMin="0", ClampMax="35", Units="Degrees")) float RecoilPitch = 14.f;
     UPROPERTY(EditAnywhere, Category="Guard") bool bDebug = false;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly) TObjectPtr<UGuardTestHealth> Vitals;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly) TObjectPtr<USceneComponent> Muzzle;
@@ -121,6 +126,9 @@ private:
     bool EyeClear() const;
     virtual void GetActorEyesViewPoint(FVector& Location, FRotator& Rotation) const override;
     void Attack(double Now);
+    void BeginOrbit();
+    void UpdateOrbit(bool bTargetVisible, float Dt);
+    void StopOrbit();
     void MoveToGuardLocation(FVector Destination);
     void AdvanceRoute(double Now, float Dt);
     void BeginLook(double Now);
@@ -131,6 +139,9 @@ private:
     float ScanCenter = 0;
     float SeenYaw = 0;
     double LostAt = 0, Deadline = 0, AimDeadline = 0, NextAim = 0;
+    FVector OrbitCenter = FVector::ZeroVector;
+    float OrbitRadius = 0;
+    int32 OrbitSide = 1;
     int32 PatrolIndex = 0, FailedPoints = 0;
     bool bSight = false, bLooking = false, bHolding = false;
     FAIRequestID MoveId = FAIRequestID::InvalidRequest;

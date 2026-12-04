@@ -28,16 +28,17 @@
 
 按 E 拾取手枪后，每次点击左键会沿枪管方向开一枪。玩家和持枪守卫各有独立的 GuardTestHealth，默认 100 HP。子弹取枪口射线的首个阻挡表面，默认每枪扣 20 HP；墙面可以挡住射击。扣血时屏幕和 Output Log 会显示「玩家生命值降低」或「敌人生命值降低」及剩余值。
 
-双方共用 `/Game/VFX/Niagara/NS_Shoot` 枪口特效。激光使用 `NS_Laser_Pistol`（派生自 `NS_Laser`），按 Timeline 进度从枪口插值到命中点，空枪飞到射程末端。守卫预告使用 `NS_Beam_Aim_Pistol`（派生自 `NS_Beam_Aim`）；黄线跟踪，红线锁定。玩家武器的伤害与射程在 PlayerActionComponent 的 Pistol 分类中调整。
+双方共用 `/Game/VFX/Niagara/NS_Shoot` 枪口特效。激光使用 `NS_Laser_Pistol`（派生自 `NS_Laser`），按 Timeline 进度从枪口插值到命中点，空枪飞到射程末端。守卫的黄色跟踪线和红色锁定线由 `NS_Beam_Aim_Pistol` 发出，起点固定在右手手枪的枪口。玩家和守卫开枪后双手随枪上抬再回落，连续点射会从当前角度再次上抬。玩家的后坐力幅度（Recoil Pitch）、伤害与射程均可在 PlayerActionComponent 的 Pistol 分类中调整。
 
 | 新守卫实例的 Details 分类 | 默认值 |
 |---|---|
-| Guard → Movement | Patrol Speed 160 cm/s，Search Speed 240 cm/s，Arrival Radius 60 cm，Patrol Wait 1 s，Search Timeout 6 s，Look Duration 3 s |
+| Guard → Movement | Patrol Speed 240 cm/s，Search Speed 350 cm/s，Combat Move Speed（绕圈线速度）150 cm/s，Arrival Radius 60 cm，Patrol Wait 1 s，Search Timeout 6 s，Look Duration 3 s |
+| Guard → Animation | Run Reference Speed 353 cm/s。守卫持枪跑步的播放倍率等于当前水平速度除以该值。Recoil Pitch 默认 14°，开枪后约 0.05 秒达到峰值，约 0.22 秒回正。|
 | Guard → Recognition | Suspicion Gain 60 点/s，Suspicion Decay 30 点/s，Memory Hold 0.5 s，Search Delay 0.8 s |
-| Guard → Attack | Tracking Time 0.8 s，Lock Time 0.4 s，Cooldown 0.6 s，Shot Range 1600 cm，Shot Damage 20 HP |
+| Guard → Attack | Tracking Time 0.8 s，Lock Time 0.4 s，Cooldown 1.5 s，Cooldown Variation 0.2 s，Shot Range 1600 cm，Shot Damage 20 HP |
 | Vitals | 守卫默认 100 HP；玩家测试生命也从 100 HP 开始 |
 
-任务书的阶段表与验收段落给出了两组预告时间。本版统一使用阶段表的 0.8 + 0.4 秒，每枪预告 1.2 秒，持续可见时理论枪间隔 1.8 秒。控制器每帧按游戏时间推进，锁定与开枪分属两次更新。
+每次开枪后独立抽取 1.3～1.7 秒冷却。守卫以开枪时玩家的位置为圆心，以当时双方的水平距离为半径，以 150 cm/s 沿弧线侧移。优先选择远离玩家前进方向的一侧，玩家站定时参考其面朝方向。圆心在这一轮保持固定，守卫的身体持续朝向当前可见的玩家，步频按实际水平速度调整。前方遇到障碍或导航边缘时会尝试反向绕行，两侧都受阻时停步等候。冷却结束且仍能看到玩家时，守卫站定后重新跟踪至少 0.8 秒，枪口对准后锁定 0.4 秒再射击。
 
 ## UE 5.8 PIE 验收
 
@@ -45,7 +46,7 @@
 |---|---|---|
 | T01 正背面与首枪 | 通过 | 背面维持 Patrol。正面从 Suspicious 到 Combat 用时 1.667 秒，再过 1.200 秒首枪扣血。 |
 | T02 累积暴露 | 通过 | 露头 0.8 秒采到 46 点，躲 0.4 秒仍为 46，重现后 1 秒内确认。另一次露头后躲 2.2 秒回到 Patrol、怀疑归零。 |
-| T03 单发与横移 | 通过 | 站定血量 100 → 80 → 60，枪间隔 1.800 秒。另一次锁定后横移，保持 Combat 且血量 60 → 60。 |
+| T03 单发与横移 | 通过 | 站定血量 100 → 80 → 60。另一次锁定后横移，保持 Combat 且血量 60 → 60。 |
 | T04 退墙与重现 | 通过 | 墙后 0.25 秒时预告线已隐藏，仍为 Combat。重新出现 0.95 秒后仍未扣血。 |
 | T05 搜索 | 通过 | 退墙后约 0.82 秒进入 Search，记忆点位移 0 cm。守卫移动约 340 cm，张望后回 Patrol；搜索中重现可直接返回 Combat。 |
 | T06 边界路线 | 通过 | 空路线守卫站定且能识别玩家。单点守卫抵达后值守。将目击点放在导航边界外的 X=3150 cm，守卫原地进入 Search，随后归队。 |
@@ -92,7 +93,7 @@
 | Guard → Movement | 站定速度门限 5 cm/s、巡逻掉头判定大于 110° 是代码常量。折返等待使用 Patrol Wait（1 s）；普通拐角直接发下一段移动。搜索到点并对齐后使用 Look Duration（3 s） |
 | Guard → Turning → Combat Step Duration | 战斗中每个 90° 转步默认 0.18 s，换脚前段快、落脚时减速 |
 | Guard → Turning → Combat Aim Degrees Per Second | 战斗上身追瞄的速度上限为 1080°/s，接近目标时减速 |
-| Guard → Attack | Tracking Time 0.8 s、Lock Time 0.4 s、Cooldown 0.6 s。黄线跟踪和换脚同时进行，枪口指向目标后才亮红线。射程 1600 cm，单发伤害 20 HP |
+| Guard → Attack | Tracking Time 0.8 s、Lock Time 0.4 s、随机冷却 1.3～1.7 s。冷却走位结束后亮黄线跟踪，枪口指向目标后亮红线。射程 1600 cm，单发伤害 20 HP |
 | Guard → Recognition | 延续原值，怀疑增长 60 点/s、下降 30 点/s、记忆保持 0.5 s、丢失视线后 0.8 s 进入搜索 |
 
 ### 本次 UE 5.8 验收

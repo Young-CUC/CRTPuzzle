@@ -43,6 +43,7 @@ public:
     UPROPERTY(EditAnywhere, Category="Pistol", meta=(ClampMin="0")) float ShotDamage = 20.f;
     UPROPERTY(EditAnywhere, Category="Pistol", meta=(ClampMin="1", Units="cm")) float ShotRange = 1600.f;
     UPROPERTY(EditAnywhere, Category="Pistol") FTransform PistolGrip;
+    UPROPERTY(EditAnywhere, Category="Pistol", meta=(ClampMin="0", ClampMax="35", Units="Degrees")) float RecoilPitch = 14.f;
     UPROPERTY(EditAnywhere, Category="Animation", meta=(ClampMin="0.0")) float LocomotionBlendTime = 0.15f;
     UPROPERTY(EditAnywhere, Category="Animation") TObjectPtr<UAnimSequence> Idle;
     UPROPERTY(EditAnywhere, Category="Animation") TObjectPtr<UAnimSequence> Run;
