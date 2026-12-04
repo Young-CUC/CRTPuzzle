@@ -1,6 +1,8 @@
 {
 	"FileVersion": 3,
-	"EngineAssociation": "{A9300AE4-41E8-A86F-A220-0BBA82CBC89F}",
+
+
+	"EngineAssociation": "5.8",
 	"Category": "",
 	"Description": "",
 	"Modules": [
@@ -19,11 +21,11 @@
 			]
 		},
 		{
-			"Name": "ModelContextProtocol",
+			"Name": "AllToolsets",
 			"Enabled": true
 		},
 		{
-			"Name": "AllToolsets",
+			"Name": "ModelContextProtocol",
 			"Enabled": true
 		}
 	]
