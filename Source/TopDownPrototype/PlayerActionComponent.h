@@ -40,6 +40,8 @@ public:
     float DodgePlayRate = 1.f;
     UPROPERTY(EditAnywhere, Category="Dodge", meta=(ClampMin="0.0")) float DodgeBlendInTime = 0.08f;
     UPROPERTY(EditAnywhere, Category="Dodge", meta=(ClampMin="0.0")) float DodgeBlendOutTime = 0.18f;
+    UPROPERTY(EditAnywhere, Category="Pistol", meta=(ClampMin="0")) float ShotDamage = 20.f;
+    UPROPERTY(EditAnywhere, Category="Pistol", meta=(ClampMin="1", Units="cm")) float ShotRange = 1600.f;
     UPROPERTY(EditAnywhere, Category="Pistol") FTransform PistolGrip;
     UPROPERTY(EditAnywhere, Category="Animation", meta=(ClampMin="0.0")) float LocomotionBlendTime = 0.15f;
     UPROPERTY(EditAnywhere, Category="Animation") TObjectPtr<UAnimSequence> Idle;
@@ -64,6 +66,7 @@ private:
     void BeginDodgeRecovery();
     void FinishDodge();
 
+    UPROPERTY() TObjectPtr<class UGuardTestHealth> Vitals;
     UPROPERTY() TObjectPtr<ACharacter> Character;
     UPROPERTY() TObjectPtr<USkeletalMeshComponent> Body;
     UPROPERTY() TObjectPtr<UStaticMeshComponent> HeldPistol;
