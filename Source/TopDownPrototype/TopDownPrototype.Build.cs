@@ -6,6 +6,6 @@ public class TopDownPrototype : ModuleRules
     {
         PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
         PublicDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "AIModule", "NavigationSystem", "GameplayTasks" });
-        PrivateDependencyModuleNames.Add("AnimGraphRuntime");
+        PrivateDependencyModuleNames.AddRange(new[] { "AnimGraphRuntime", "Niagara" });
     }
 }

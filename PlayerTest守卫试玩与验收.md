@@ -26,7 +26,9 @@
 | `Source/TopDownPrototype/TopDownPrototype.Build.cs` | 现有游戏模块引入 AI 与导航依赖 |
 | `Content/Maps/PlayerTest.umap` | 一名新守卫、Patrol A/B/C、两段 L 形墙、缺口另一侧的墙、导航体积及已构建的 Recast 导航 |
 
-守卫复用了已有红黄材质。旧的 BP_PatrolGuard、BP_GuardAIController 和黑板均独立于新守卫的决策。伤害走 UE ApplyDamage，测试玩家在运行时获得一个共享的 GuardTestHealth 组件，多个守卫打中同一名玩家时扣同一份生命。
+按 E 拾取手枪后，每次点击左键会沿枪管方向开一枪。玩家和持枪守卫各有独立的 GuardTestHealth，默认 100 HP。子弹取枪口射线的首个阻挡表面，默认每枪扣 20 HP；墙面可以挡住射击。扣血时屏幕和 Output Log 会显示「玩家生命值降低」或「敌人生命值降低」及剩余值。
+
+双方共用 `/Game/VFX/Niagara/NS_Shoot` 枪口特效。激光使用 `NS_Laser_Pistol`（派生自 `NS_Laser`），按 Timeline 进度从枪口插值到命中点，空枪飞到射程末端。守卫预告使用 `NS_Beam_Aim_Pistol`（派生自 `NS_Beam_Aim`）；黄线跟踪，红线锁定。玩家武器的伤害与射程在 PlayerActionComponent 的 Pistol 分类中调整。
 
 | 新守卫实例的 Details 分类 | 默认值 |
 |---|---|
@@ -88,7 +90,9 @@
 | Guard → Turning → Turn Delay | 0.15 s；误差回到范围内或换侧时重新计时 |
 | Guard → Turning → Upper Degrees Per Second | 240°/s，上身跟踪速度 |
 | Guard → Movement | 站定速度门限 5 cm/s、巡逻掉头判定大于 110° 是代码常量。折返等待使用 Patrol Wait（1 s）；普通拐角直接发下一段移动。搜索到点并对齐后使用 Look Duration（3 s） |
-| Guard → Attack | 关卡实例沿用 Tracking Time 0.8 s、Lock Time 0.4 s、Cooldown 0.6 s。大转角先换脚，再给整轮预告。射程 1600 cm，单发伤害 20 HP |
+| Guard → Turning → Combat Step Duration | 战斗中每个 90° 转步默认 0.18 s，换脚前段快、落脚时减速 |
+| Guard → Turning → Combat Aim Degrees Per Second | 战斗上身追瞄的速度上限为 1080°/s，接近目标时减速 |
+| Guard → Attack | Tracking Time 0.8 s、Lock Time 0.4 s、Cooldown 0.6 s。黄线跟踪和换脚同时进行，枪口指向目标后才亮红线。射程 1600 cm，单发伤害 20 HP |
 | Guard → Recognition | 延续原值，怀疑增长 60 点/s、下降 30 点/s、记忆保持 0.5 s、丢失视线后 0.8 s 进入搜索 |
 
 ### 本次 UE 5.8 验收

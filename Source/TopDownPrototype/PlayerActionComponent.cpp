@@ -13,7 +13,8 @@
 #include "GameFramework/PlayerController.h"
 #include "InputAction.h"
 #include "InputMappingContext.h"
-#include "Kismet/KismetSystemLibrary.h"
+#include "PistolShot.h"
+#include "RangedGuard.h"
 #include "PlayerLocomotionAnimInstance.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -37,6 +38,7 @@ void UPlayerActionComponent::BeginPlay()
         SetComponentTickEnabled(false);
         return;
     }
+    Vitals = UGuardTestHealth::FindOrAdd(Character);
     TInlineComponentArray<USkeletalMeshComponent*> Meshes(Character);
     for (USkeletalMeshComponent* Mesh : Meshes)
     {
@@ -145,11 +147,9 @@ bool UPlayerActionComponent::EquipPistol(UStaticMesh* Mesh)
 
 void UPlayerActionComponent::Shoot()
 {
-    if (HasPistol())
-    {
-        const FString Message = TEXT("\u5df2\u5c04\u51fb");
-        UKismetSystemLibrary::PrintString(this, Message, true, true);
-    }
+    if (!HasPistol() || !Vitals || Vitals->Health <= 0 || !HeldPistol->IsVisible()) return;
+    const FVector Start = HeldPistol->GetComponentTransform().TransformPosition(FVector(0, -26, 6));
+    APistolShot::Fire(Character, Start, -HeldPistol->GetRightVector(), ShotRange, ShotDamage);
 }
 
 void UPlayerActionComponent::BeginCrouch()
