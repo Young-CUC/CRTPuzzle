@@ -149,7 +149,7 @@ void UPlayerActionComponent::Shoot()
 {
     if (!HasPistol() || !Vitals || Vitals->Health <= 0 || !HeldPistol->IsVisible()) return;
     const FVector Start = HeldPistol->GetComponentTransform().TransformPosition(FVector(0, -26, 6));
-    APistolShot::Fire(Character, Start, -HeldPistol->GetRightVector(), ShotRange, ShotDamage);
+    APistolShot::Fire(Character, Start, -HeldPistol->GetRightVector(), ShotRange, ShotDamage, Body, RecoilPitch);
 }
 
 void UPlayerActionComponent::BeginCrouch()

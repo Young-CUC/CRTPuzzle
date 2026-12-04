@@ -1,6 +1,8 @@
 ﻿#include "PistolShot.h"
 
 #include "GameFramework/Pawn.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "PlayerLocomotionAnimInstance.h"
 #include "Kismet/GameplayStatics.h"
 #include "NiagaraComponent.h"
 #include "NiagaraFunctionLibrary.h"
@@ -32,7 +34,8 @@ FHitResult APistolShot::Trace(APawn* Shooter, const FVector& Start, const FVecto
     return Hit;
 }
 
-void APistolShot::Fire(APawn* Shooter, FVector Start, FVector Direction, float Range, float Damage)
+void APistolShot::Fire(APawn* Shooter, FVector Start, FVector Direction, float Range, float Damage,
+    USkeletalMeshComponent* Body, float RecoilPitch)
 {
     if (!Shooter || Range <= 0.f || !Direction.Normalize()) return;
     const FVector Far = Start + Direction * Range;
@@ -40,6 +43,8 @@ void APistolShot::Fire(APawn* Shooter, FVector Start, FVector Direction, float R
     const FVector End = Hit.bBlockingHit ? Hit.ImpactPoint : Far;
     if (Hit.GetActor())
         UGameplayStatics::ApplyPointDamage(Hit.GetActor(), Damage, Direction, Hit, Shooter->GetController(), Shooter, nullptr);
+    if (auto* Anim = Cast<UPlayerLocomotionAnimInstance>(Body ? Body->GetAnimInstance() : nullptr))
+        Anim->PlayPistolRecoil(RecoilPitch);
 
     FActorSpawnParameters Params;
     Params.Instigator = Shooter;
