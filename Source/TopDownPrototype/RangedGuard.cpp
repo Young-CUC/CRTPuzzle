@@ -225,7 +225,7 @@ void ARangedGuardController::Sensed(AActor* Actor, FAIStimulus Stimulus)
 {
     if (Actor != UGameplayStatics::GetPlayerPawn(this,0) || Stimulus.Type != UAISense::GetSenseID<UAISense_Sight>()) return;
     bSight = Stimulus.WasSuccessfullySensed();
-    if (!bSight && bCanSeePlayer && State != EGuardState::Combat)
+    if (!bSight && bCanSeePlayer)
     {
         bCanSeePlayer = false;
         LostAt = GetWorld()->GetTimeSeconds();
@@ -238,11 +238,10 @@ FHitResult ARangedGuardController::Trace(FVector Start, FVector End) const
 }
 bool ARangedGuardController::EyeClear() const
 {
-    if (!IsValid(Player)) return false;
+    if (!bSight || !IsValid(Player)) return false;
     const FVector Eyes = Guard->GetPawnViewLocation();
     const FVector Center = Player->GetActorLocation();
-    // Use a fresh cone and obstruction check in combat even between AI Sight updates.
-    if (State != EGuardState::Combat && !bSight) return false;
+    // Recheck the current cone and obstruction between perception updates.
     const FVector Offset = Center - Eyes;
     const auto* Config = Senses->GetSenseConfig<UAISenseConfig_Sight>();
     if (!Config) return false;
@@ -524,6 +523,7 @@ bool ARangedGuardController::StartAttackEffect(const FTransform& Transform)
     Callback.BindUFunction(this, HandlerName);
     Release->AddDelegate(Callback, Effect, Release->ContainerPtrToValuePtr<void>(Effect));
     ActiveAttackEffect = Effect;
+    Effect->Tags.AddUnique(FName(TEXT("ManagedGuardAttack")));
     Effect->FinishSpawning(Transform);
     if (!IsValid(Effect)) return false;
     Effect->AttachToComponent(Guard->Muzzle, FAttachmentTransformRules::KeepWorldTransform);
@@ -721,14 +721,18 @@ void ARangedGuardController::Tick(float Dt)
     if (State == EGuardState::Search)
     {
         if (!bLooking && (MoveResult.IsSet() || Now >= Deadline)) BeginLook(Now);
-        if (bAligning)
+        // Turning toward the search area uses the same time budget as scanning.
+        if (bLooking && Now >= Deadline)
+        {
+            ChangeGuardState(EGuardState::Patrol);
+        }
+        else if (bAligning)
         {
             Guard->UpdateLook(ScanCenter, 1.f, Dt, true, true);
             if (!Guard->bIsTurning && Guard->GetVelocity().SizeSquared2D() < 25 &&
                 FMath::Abs(FMath::FindDeltaAngleDegrees(Guard->GetActorRotation().Yaw, ScanCenter)) <= 1.f)
             {
                 bAligning = false;
-                Deadline = Now + Guard->LookDuration;
             }
         }
         else if (bLooking)
@@ -736,7 +740,6 @@ void ARangedGuardController::Tick(float Dt)
             const double Phase = 1.-(Deadline-Now)/FMath::Max(.01f,Guard->LookDuration);
             const float Scan = FMath::Clamp(1.35f * float(FMath::Sin(Phase*2*PI)), -1.f, 1.f);
             Guard->UpdateLook(ScanCenter + Guard->UpperLimit * Scan, Guard->ObserveThreshold, Dt, false);
-            if (Now >= Deadline) ChangeGuardState(EGuardState::Patrol);
         }
     }
     if (State == EGuardState::Patrol) AdvanceRoute(Now, Dt);
