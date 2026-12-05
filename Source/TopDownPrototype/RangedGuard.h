@@ -121,6 +121,7 @@ private:
     void ChangeGuardState(EGuardState Next);
     void CancelAim();
     bool EyeClear() const;
+    bool IsPlayerInShotRange() const;
     virtual void GetActorEyesViewPoint(FVector& Location, FRotator& Rotation) const override;
     void Attack(double Now);
     bool StartAttackEffect(const FTransform& Transform);

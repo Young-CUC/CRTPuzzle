@@ -241,9 +241,8 @@ bool ARangedGuardController::EyeClear() const
     if (!IsValid(Player)) return false;
     const FVector Eyes = Guard->GetPawnViewLocation();
     const FVector Center = Player->GetActorLocation();
-    // An identified opponent stays visible from any bearing until cover breaks line of sight.
-    if (State == EGuardState::Combat) return Trace(Eyes, Center).GetActor() == Player;
-    if (!bSight) return false;
+    // Use a fresh cone and obstruction check in combat even between AI Sight updates.
+    if (State != EGuardState::Combat && !bSight) return false;
     const FVector Offset = Center - Eyes;
     const auto* Config = Senses->GetSenseConfig<UAISenseConfig_Sight>();
     if (!Config) return false;
@@ -253,6 +252,14 @@ bool ARangedGuardController::EyeClear() const
     return Facing >= FMath::Cos(FMath::DegreesToRadians(Config->PeripheralVisionAngleDegrees))
         && Trace(Eyes,Center).GetActor() == Player;
 }
+
+bool ARangedGuardController::IsPlayerInShotRange() const
+{
+    return IsValid(Player) && Guard->ShotRange > 0.f
+        && FVector::DistSquared(Guard->Muzzle->GetComponentLocation(), Player->GetActorLocation())
+            <= FMath::Square(double(Guard->ShotRange));
+}
+
 void ARangedGuardController::GetActorEyesViewPoint(FVector& Location, FRotator& Rotation) const
 {
     Super::GetActorEyesViewPoint(Location, Rotation);
@@ -452,10 +459,16 @@ void ARangedGuardController::BeginLook(double Now)
 }
 void ARangedGuardController::Attack(double Now)
 {
+    if (!IsPlayerInShotRange())
+    {
+        CancelAim();
+        return;
+    }
+
     if (!ActiveAttackEffect.IsValid()) Aim = EGuardAim::Idle;
     if (Aim == EGuardAim::Idle)
     {
-        if (Guard->ShotRange <= 0.f || Now < NextAim || GetMoveStatus() == EPathFollowingStatus::Moving) return;
+        if (Now < NextAim || GetMoveStatus() == EPathFollowingStatus::Moving) return;
     }
 
     const FVector Start = Guard->Muzzle->GetComponentLocation();
@@ -521,6 +534,13 @@ void ARangedGuardController::HandleAttackRelease(AActor* AttackEffect)
 {
     if (!IsValid(AttackEffect) || AttackEffect != ActiveAttackEffect.Get() || !IsValid(Guard)
         || Guard->Vitals->Health <= 0.f || State != EGuardState::Combat) return;
+
+    // The effect can release between controller ticks, after the player has moved.
+    if (!IsValid(PlayerHealth) || PlayerHealth->Health <= 0.f || !IsPlayerInShotRange() || !EyeClear())
+    {
+        CancelAim();
+        return;
+    }
 
     ActiveAttackEffect.Reset();
     Aim = EGuardAim::Idle;
@@ -645,7 +665,7 @@ void ARangedGuardController::Tick(float Dt)
     else if (bCanSeePlayer)
     {
         LostAt = Now;
-        if (State != EGuardState::Combat) CancelAim();
+        CancelAim();
     }
     const bool PreviouslyVisible = bCanSeePlayer;
     bCanSeePlayer = Seen;
@@ -666,12 +686,12 @@ void ARangedGuardController::Tick(float Dt)
     }
     if (State == EGuardState::Suspicious) Guard->UpdateLook(SeenYaw, Guard->ObserveThreshold, Dt, true);
     if (State == EGuardState::Search && Seen) ChangeGuardState(EGuardState::Combat);
-    const bool bCanShootLastSeen = State == EGuardState::Combat && bHasLastSeen
-        && FVector::DistSquared(Guard->Muzzle->GetComponentLocation(), LastSeenLocation) <= FMath::Square(double(Guard->ShotRange));
-    if (State == EGuardState::Combat && !Seen && !bCanShootLastSeen && !ActiveAttackEffect.IsValid()
-        && Now - LostAt >= Guard->SearchDelay)
-        ChangeGuardState(EGuardState::Search);
-    if (State == EGuardState::Combat && Now < NextAim)
+    if (State == EGuardState::Combat && !Seen)
+    {
+        StopOrbit();
+        if (Now - LostAt >= Guard->SearchDelay) ChangeGuardState(EGuardState::Search);
+    }
+    else if (State == EGuardState::Combat && Now < NextAim)
         UpdateOrbit(Seen, Dt);
     else if (State == EGuardState::Combat)
     {
@@ -692,11 +712,11 @@ void ARangedGuardController::Tick(float Dt)
                 AimYaw = ToTarget.Rotation().Yaw - FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(Lateral / Radius, -1.f, 1.f)));
             // Compensate the pose evaluation delay only for continuous visible motion.
             const float DeltaYaw = FMath::FindDeltaAngleDegrees(PreviousSeenYaw, SeenYaw);
-            if (Seen && PreviouslyVisible && Dt > SMALL_NUMBER && FMath::Abs(DeltaYaw) <= 720.f * Dt)
+            if (PreviouslyVisible && Dt > SMALL_NUMBER && FMath::Abs(DeltaYaw) <= 720.f * Dt)
                 AimYaw += FMath::Clamp(DeltaYaw * (1.f + .022f / Dt), -20.f, 20.f);
         }
         Guard->UpdateLook(AimYaw, Guard->UpperLimit, Dt, Aim != EGuardAim::Lock, false, true);
-        if (Seen || bCanShootLastSeen || ActiveAttackEffect.IsValid()) Attack(Now);
+        Attack(Now);
     }
     if (State == EGuardState::Search)
     {
@@ -740,15 +760,11 @@ void ARangedGuardController::Tick(float Dt)
         Arrow(Guard->GetActorRotation().Yaw, 85, FColor::Blue);
         Arrow(Guard->LookYawActual(), 140, FColor::Green);
         Arrow(Guard->DesiredLookYaw, 115, FColor::Yellow);
-        if (State == EGuardState::Combat)
+        if (const auto* Config = Senses->GetSenseConfig<UAISenseConfig_Sight>())
         {
-            DrawDebugCircle(GetWorld(), Eyes, 100.f, 48, FColor::Cyan, false, -1, 0, 2,
-                FVector::ForwardVector, FVector::RightVector, false);
-        }
-        else if (const auto* Config = Senses->GetSenseConfig<UAISenseConfig_Sight>())
-        {
-            Arrow(Guard->LookYawActual()-Config->PeripheralVisionAngleDegrees, Config->SightRadius, FColor::Cyan);
-            Arrow(Guard->LookYawActual()+Config->PeripheralVisionAngleDegrees, Config->SightRadius, FColor::Cyan);
+            const float Range = bCanSeePlayer ? Config->LoseSightRadius : Config->SightRadius;
+            Arrow(Guard->LookYawActual()-Config->PeripheralVisionAngleDegrees, Range, FColor::Cyan);
+            Arrow(Guard->LookYawActual()+Config->PeripheralVisionAngleDegrees, Range, FColor::Cyan);
         }
         if (bHasLastSeen) DrawDebugSphere(GetWorld(),LastSeenLocation,18,8,FColor::Cyan);
     }
