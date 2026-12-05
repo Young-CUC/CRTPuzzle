@@ -1,11 +1,9 @@
 #pragma once
 
+#include "Engine/HitResult.h"
 #include "GameFramework/Actor.h"
-#include "Components/TimelineComponent.h"
 #include "PistolShot.generated.h"
 
-class UNiagaraComponent;
-class UNiagaraSystem;
 class USkeletalMeshComponent;
 
 UCLASS(NotBlueprintable)
@@ -17,12 +15,10 @@ public:
     static FHitResult Trace(APawn* Shooter, const FVector& Start, const FVector& End);
     static void Fire(APawn* Shooter, FVector Start, FVector Direction, float Range, float Damage,
         USkeletalMeshComponent* Body, float RecoilPitch);
-    virtual void Tick(float DeltaSeconds) override;
-
+    static TSubclassOf<AActor> GetGuardAttackEffectClass();
+    static void ResolveGuardAttack(APawn* Shooter, AActor& Effect, float Range, float Damage,
+        USkeletalMeshComponent* Body, float RecoilPitch);
 private:
-    UPROPERTY() TObjectPtr<UNiagaraComponent> Laser;
-    UPROPERTY() TObjectPtr<UNiagaraSystem> MuzzleFlash;
-    FTimeline Flight;
-    FVector Origin;
-    FVector Destination;
+    UPROPERTY() TSubclassOf<AActor> PlayerAttackEffectClass;
+    UPROPERTY() TSubclassOf<AActor> GuardAttackEffectClass;
 };

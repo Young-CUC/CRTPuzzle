@@ -3,8 +3,11 @@
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
+#include "Blueprint/UserWidget.h"
+#include "Components/SceneComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/TextBlock.h"
 #include "Engine/LocalPlayer.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
@@ -13,6 +16,7 @@
 #include "GameFramework/PlayerController.h"
 #include "InputAction.h"
 #include "InputMappingContext.h"
+#include "Kismet/GameplayStatics.h"
 #include "PistolShot.h"
 #include "RangedGuard.h"
 #include "PlayerLocomotionAnimInstance.h"
@@ -25,8 +29,10 @@ UPlayerActionComponent::UPlayerActionComponent()
     PistolGrip.SetScale3D(FVector(0.01));
     static ConstructorHelpers::FObjectFinder<UAnimSequence> DefaultIdle(TEXT("/Game/Character/KenneyCharacter/A_Idle_Root_Idle.A_Idle_Root_Idle"));
     static ConstructorHelpers::FObjectFinder<UAnimSequence> DefaultRun(TEXT("/Game/Character/KenneyCharacter/A_Run_Root_Run.A_Run_Root_Run"));
+    static ConstructorHelpers::FClassFinder<UUserWidget> GameOver(TEXT("/Game/BluePrint/UI/WBP_GameOver"));
     Idle = DefaultIdle.Object;
     Run = DefaultRun.Object;
+    GameOverWidgetClass = GameOver.Class;
 }
 
 void UPlayerActionComponent::BeginPlay()
@@ -59,7 +65,43 @@ void UPlayerActionComponent::BeginPlay()
 void UPlayerActionComponent::EndPlay(const EEndPlayReason::Type Reason)
 {
     UnbindPlayerInput();
+    if (IsValid(GameOverWidget))
+    {
+        GameOverWidget->RemoveFromParent();
+    }
     Super::EndPlay(Reason);
+}
+
+void UPlayerActionComponent::ShowGameOver()
+{
+    const APawn* Pawn = Cast<APawn>(GetOwner());
+    APlayerController* Controller = Pawn ? Cast<APlayerController>(Pawn->GetController()) : nullptr;
+    if (!Controller || !Controller->IsLocalController() || GameOverWidget) return;
+
+    UnbindPlayerInput();
+    SetComponentTickEnabled(false);
+    Controller->SetIgnoreMoveInput(true);
+    Controller->SetIgnoreLookInput(true);
+
+    GameOverWidget = CreateWidget<UUserWidget>(Controller, GameOverWidgetClass);
+    if (GameOverWidget)
+    {
+        if (auto* Reason = Cast<UTextBlock>(GameOverWidget->GetWidgetFromName(TEXT("GameOverReason"))))
+        {
+            Reason->SetText(NSLOCTEXT("PlayerDeath", "GameOverReason", "你已阵亡"));
+        }
+        GameOverWidget->AddToPlayerScreen(100);
+        FInputModeUIOnly InputMode;
+        InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+        if (UWidget* RestartButton = GameOverWidget->GetWidgetFromName(TEXT("RestartButton")))
+        {
+            InputMode.SetWidgetToFocus(RestartButton->TakeWidget());
+        }
+        Controller->SetInputMode(InputMode);
+        Controller->SetShowMouseCursor(true);
+    }
+
+    UGameplayStatics::SetGamePaused(Controller, true);
 }
 
 void UPlayerActionComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* Tick)
@@ -99,7 +141,11 @@ void UPlayerActionComponent::BindPlayerInput(APlayerController* Controller)
         ActionInput->BindAction(Action, ETriggerEvent::Started, this, Callback);
         return Action;
     };
-    BindPressed(ShootKey, &UPlayerActionComponent::Shoot);
+    UInputAction* ShootAction = BindPressed(ShootKey, &UPlayerActionComponent::Shoot);
+    if (ShootKey != EKeys::RightMouseButton)
+    {
+        ActionMapping->MapKey(ShootAction, EKeys::RightMouseButton);
+    }
     BindPressed(DodgeKey, &UPlayerActionComponent::Dodge);
     UInputAction* Crouch = BindPressed(CrouchKey, &UPlayerActionComponent::BeginCrouch);
     ActionInput->BindAction(Crouch, ETriggerEvent::Completed, this, &UPlayerActionComponent::EndCrouch);
@@ -130,7 +176,9 @@ void UPlayerActionComponent::UnbindPlayerInput()
 
 bool UPlayerActionComponent::EquipPistol(UStaticMesh* Mesh)
 {
-    if (!Mesh || !Body || HasPistol())
+    static const FName HandSocket(TEXT("RightHand"));
+    static const FName MuzzleSocket(TEXT("Muzzle"));
+    if (!Mesh || !Body || HasPistol() || !Body->DoesSocketExist(HandSocket))
     {
         return false;
     }
@@ -138,18 +186,36 @@ bool UPlayerActionComponent::EquipPistol(UStaticMesh* Mesh)
     HeldPistol->SetStaticMesh(Mesh);
     HeldPistol->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     HeldPistol->SetCastShadow(false);
-    HeldPistol->SetupAttachment(Body, TEXT("RightHand"));
+    HeldPistol->SetupAttachment(Body, HandSocket);
     HeldPistol->SetRelativeTransform(PistolGrip);
-    HeldPistol->RegisterComponent();
     HeldPistol->SetVisibility(!bDodging || bDodgeRecovering);
+    HeldPistol->RegisterComponent();
+
+    PistolMuzzle = NewObject<USceneComponent>(Character, TEXT("PistolMuzzle"));
+    if (HeldPistol->DoesSocketExist(MuzzleSocket))
+    {
+        PistolMuzzle->SetupAttachment(HeldPistol, MuzzleSocket);
+    }
+    else
+    {
+        PistolMuzzle->SetupAttachment(HeldPistol);
+        PistolMuzzle->SetRelativeTransform(PistolMuzzleOffset);
+    }
+    PistolMuzzle->RegisterComponent();
     return true;
 }
 
 void UPlayerActionComponent::Shoot()
 {
-    if (!HasPistol() || !Vitals || Vitals->Health <= 0 || !HeldPistol->IsVisible()) return;
-    const FVector Start = HeldPistol->GetComponentTransform().TransformPosition(FVector(0, -26, 6));
-    APistolShot::Fire(Character, Start, -HeldPistol->GetRightVector(), ShotRange, ShotDamage, Body, RecoilPitch);
+    if (!HasPistol() || !IsValid(PistolMuzzle) || !Vitals || Vitals->Health <= 0 || (bDodging && !bDodgeRecovering)) return;
+
+    const FVector Start = PistolMuzzle->GetComponentLocation();
+    FVector Direction = PistolMuzzle->GetForwardVector().GetSafeNormal2D();
+    if (Direction.IsNearlyZero())
+    {
+        Direction = Character->GetActorForwardVector().GetSafeNormal2D();
+    }
+    APistolShot::Fire(Character, Start, Direction, ShotRange, ShotDamage, Body, RecoilPitch);
 }
 
 void UPlayerActionComponent::BeginCrouch()

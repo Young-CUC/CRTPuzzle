@@ -75,7 +75,6 @@ public:
     UPROPERTY(EditAnywhere, Category="Guard|Recognition") float MemoryHold = .5;
     UPROPERTY(EditAnywhere, Category="Guard|Recognition") float SearchDelay = .8f;
     UPROPERTY(EditAnywhere, Category="Guard|Attack") float TrackingTime = .8f;
-    UPROPERTY(EditAnywhere, Category="Guard|Attack") float LockTime = .4f;
     UPROPERTY(EditAnywhere, Category="Guard|Attack", meta=(ClampMin="0", Units="s")) float Cooldown = 1.5f;
     UPROPERTY(EditAnywhere, Category="Guard|Attack", meta=(ClampMin="0", Units="s")) float CooldownVariation = .2f;
     UPROPERTY(EditAnywhere, Category="Guard|Attack") float ShotRange = 1600;
@@ -85,13 +84,11 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly) TObjectPtr<UGuardTestHealth> Vitals;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly) TObjectPtr<USceneComponent> Muzzle;
     UPROPERTY(VisibleAnywhere) TObjectPtr<UNiagaraComponent> AimEffect;
-    bool bBeamWasLocked = false;
     UPROPERTY(VisibleAnywhere) TObjectPtr<UTextRenderComponent> Status;
     UPROPERTY(VisibleAnywhere) TObjectPtr<UStaticMeshComponent> SuspicionBar;
     UPROPERTY() TObjectPtr<UMaterialInterface> Yellow;
     UPROPERTY() TObjectPtr<UMaterialInterface> Red;
     UFUNCTION(BlueprintCallable, CallInEditor, Category="Guard|Debug") void DebugKill();
-    void ShowBeam(FVector End, FVector Direction, bool Locked);
     void ShowStatus(const FString& Label, FColor Color);
 
 };
@@ -126,6 +123,8 @@ private:
     bool EyeClear() const;
     virtual void GetActorEyesViewPoint(FVector& Location, FRotator& Rotation) const override;
     void Attack(double Now);
+    bool StartAttackEffect(const FTransform& Transform);
+    UFUNCTION() void HandleAttackRelease(AActor* AttackEffect);
     void BeginOrbit();
     void UpdateOrbit(bool bTargetVisible, float Dt);
     void StopOrbit();
@@ -138,7 +137,8 @@ private:
     bool bAligning = false, bPatrolTurn = false;
     float ScanCenter = 0;
     float SeenYaw = 0;
-    double LostAt = 0, Deadline = 0, AimDeadline = 0, NextAim = 0;
+    double LostAt = 0, Deadline = 0, TrackingEndsAt = 0, NextAim = 0;
+    TWeakObjectPtr<AActor> ActiveAttackEffect;
     FVector OrbitCenter = FVector::ZeroVector;
     float OrbitRadius = 0;
     int32 OrbitSide = 1;

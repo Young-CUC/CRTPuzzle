@@ -1,11 +1,11 @@
 #include "RangedGuard.h"
 #include "PistolShot.h"
 #include "NiagaraComponent.h"
-#include "NiagaraSystem.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "Animation/AnimSequence.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
+#include "PlayerActionComponent.h"
 #include "PlayerLocomotionAnimInstance.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -15,6 +15,8 @@
 #include "Materials/MaterialInterface.h"
 #include "UObject/ConstructorHelpers.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "UObject/UnrealType.h"
 #include "DrawDebugHelpers.h"
 #include "TimerManager.h"
 #include "Navigation/PathFollowingComponent.h"
@@ -47,9 +49,16 @@ void UGuardTestHealth::Damaged(AActor* Actor, float Amount, const UDamageType*, 
     Health = FMath::Max(0.f, Health - Amount);
     const TCHAR* Role = Cast<ARangedGuard>(Actor) ? TEXT("敌人") : TEXT("玩家");
     UKismetSystemLibrary::PrintString(this, FString::Printf(TEXT("%s生命值降低，剩余 %.0f"), Role, Health));
-    if (Health == 0)
-        if (auto* Pawn = Cast<ARangedGuard>(Actor))
-            if (auto* AI = Cast<ARangedGuardController>(Pawn->GetController())) AI->DisableGuard();
+    if (Health > 0.f) return;
+
+    if (ARangedGuard* Guard = Cast<ARangedGuard>(Actor))
+    {
+        Guard->Destroy();
+    }
+    else if (UPlayerActionComponent* Actions = Actor->FindComponentByClass<UPlayerActionComponent>())
+    {
+        Actions->ShowGameOver();
+    }
 }
 
 ARangedGuard::ARangedGuard()
@@ -108,12 +117,10 @@ ARangedGuard::ARangedGuard()
     Muzzle->SetupAttachment(GuardPistol);
     // Center of the front barrel ring in SM_KenneyPistol mesh coordinates.
     Muzzle->SetRelativeLocationAndRotation(FVector(0, -26.01, 1.317), FRotator(0, -90, 0));
+    // Keep the component available to older Blueprint and level instances.
     AimEffect = CreateDefaultSubobject<UNiagaraComponent>("AimEffect");
     AimEffect->SetupAttachment(Muzzle);
-    AimEffect->SetAbsolute(false, true, true);
     AimEffect->SetAutoActivate(false);
-    static ConstructorHelpers::FObjectFinder<UNiagaraSystem> AimAsset(TEXT("/Game/VFX/Niagara/NS_Beam_Aim_Pistol"));
-    AimEffect->SetAsset(AimAsset.Object);
     SuspicionBar = Shape("SuspicionBar", FVector(0,0,105), FVector(.9,.05,.05));
     SuspicionBar->SetVisibility(false);
     SuspicionBar->SetMaterial(0, Yellow);
@@ -128,7 +135,13 @@ ARangedGuard::ARangedGuard()
 void ARangedGuard::PostRegisterAllComponents()
 {
     Super::PostRegisterAllComponents();
-    if (!IsValid(GuardPistol) || !IsValid(Muzzle) || !IsValid(AimEffect)) return;
+    if (IsValid(AimEffect))
+    {
+        AimEffect->SetAutoActivate(false);
+        AimEffect->DeactivateImmediate();
+        AimEffect->SetAsset(nullptr);
+    }
+    if (!IsValid(GuardPistol) || !IsValid(Muzzle)) return;
     // Older placed guards can retain serialized component parents and offsets.
     if (GuardPistol->GetAttachParent() != GetMesh() || GuardPistol->GetAttachSocketName() != TEXT("RightHand"))
     {
@@ -137,22 +150,6 @@ void ARangedGuard::PostRegisterAllComponents()
     }
     Muzzle->AttachToComponent(GuardPistol, FAttachmentTransformRules::KeepRelativeTransform);
     Muzzle->SetRelativeTransform(GetDefault<ARangedGuard>()->Muzzle->GetRelativeTransform());
-    AimEffect->AttachToComponent(Muzzle, FAttachmentTransformRules::KeepRelativeTransform);
-    AimEffect->SetAbsolute(false, true, true);
-    AimEffect->SetRelativeTransform(FTransform::Identity);
-    AimEffect->AddTickPrerequisiteComponent(GetMesh());
-}
-void ARangedGuard::ShowBeam(FVector End, FVector Direction, bool Locked)
-{
-    const FVector Start = Muzzle->GetComponentLocation();
-    AimEffect->SetWorldRotation(Direction.Rotation());
-    AimEffect->SetVariableVec3(TEXT("User.AimOffset"), End - Start);
-    AimEffect->SetVariableLinearColor(TEXT("User.AimColor"),
-        Locked ? FLinearColor(12.f, 0.f, 0.f) : FLinearColor(6.f, 4.f, 0.f));
-    AimEffect->SetVariableFloat(TEXT("User.AimWidth"), Locked ? 9.f : 4.f);
-    // The ribbon reads its color at particle spawn, including the transition to lock.
-    if (!AimEffect->IsActive() || Locked != bBeamWasLocked) AimEffect->Activate(true);
-    bBeamWasLocked = Locked;
 }
 void ARangedGuard::ShowStatus(const FString& Label, FColor Color)
 {
@@ -203,11 +200,11 @@ void ARangedGuardController::DisableGuard()
     StopMovement();
     ClearFocus(EAIFocusPriority::Gameplay);
     Senses->OnTargetPerceptionUpdated.RemoveDynamic(this,&ARangedGuardController::Sensed);
+    CancelAim();
     if (IsValid(Guard))
     {
         StopOrbit();
         Guard->ReleaseTurn(false);
-        CancelAim();
         Guard->ShowStatus(TEXT(""),FColor::White);
         Guard->SuspicionBar->SetVisibility(false);
     }
@@ -335,7 +332,9 @@ void ARangedGuard::UpdateLook(float Yaw, float Threshold, float Dt, bool bAllowS
 void ARangedGuardController::CancelAim()
 {
     Aim = EGuardAim::Idle;
-    Guard->AimEffect->DeactivateImmediate();
+    AActor* Effect = ActiveAttackEffect.Get();
+    ActiveAttackEffect.Reset();
+    if (Effect) Effect->Destroy();
 }
 void ARangedGuardController::ChangeGuardState(EGuardState Next)
 {
@@ -453,41 +452,83 @@ void ARangedGuardController::BeginLook(double Now)
 }
 void ARangedGuardController::Attack(double Now)
 {
+    if (!ActiveAttackEffect.IsValid()) Aim = EGuardAim::Idle;
     if (Aim == EGuardAim::Idle)
     {
-        if (Now < NextAim || GetMoveStatus() == EPathFollowingStatus::Moving) return;
-        Aim = EGuardAim::Track;
-        AimDeadline = Now + Guard->TrackingTime;
+        if (Guard->ShotRange <= 0.f || Now < NextAim || GetMoveStatus() == EPathFollowingStatus::Moving) return;
     }
+
     const FVector Start = Guard->Muzzle->GetComponentLocation();
-    if (Aim == EGuardAim::Lock && Now >= AimDeadline)
+    const FRotator Target = (LastSeenLocation - Start).Rotation();
+    // The imported barrel points down local -Y. The muzzle's yaw follows its evaluated pose.
+    const float BarrelYaw = Guard->Muzzle->GetForwardVector().Rotation().Yaw;
+    const FVector Direction = Aim == EGuardAim::Lock ? LockedDirection : FRotator(Target.Pitch, BarrelYaw, 0).Vector();
+    if (Aim == EGuardAim::Idle)
     {
-        CancelAim();
-        if (!EyeClear()) return;
-        const float Variation = FMath::Max(0.f, Guard->CooldownVariation);
-        NextAim = Now + FMath::Max(0.f, Guard->Cooldown + FMath::FRandRange(-Variation, Variation));
-        APistolShot::Fire(Guard, Start, LockedDirection, Guard->ShotRange, Guard->ShotDamage, Guard->GetMesh(), Guard->RecoilPitch);
-        if (PlayerHealth->Health > 0 && Now < NextAim) BeginOrbit();
+        Aim = EGuardAim::Track;
+        TrackingEndsAt = Now + Guard->TrackingTime;
+        if (!StartAttackEffect(FTransform(Direction.Rotation(), Start)))
+        {
+            Aim = EGuardAim::Idle;
+            NextAim = Now + FMath::Max(0.1f, Guard->Cooldown);
+        }
         return;
     }
-    const FRotator Target = (LastSeenLocation - Start).Rotation();
-    // The imported barrel points down local -Y. Use its evaluated yaw for the tracking beam.
-    const float BarrelYaw = Guard->Muzzle->GetForwardVector().Rotation().Yaw;
-    const float AimError = FMath::Abs(FMath::FindDeltaAngleDegrees(BarrelYaw, Target.Yaw));
-    const FVector Direction = Aim == EGuardAim::Lock ? LockedDirection : FRotator(Target.Pitch, BarrelYaw, 0).Vector();
-    const FVector Far = Start + Direction * Guard->ShotRange;
-    auto Hit = Trace(Start,Far);
-    const FVector End = Hit.bBlockingHit ? Hit.ImpactPoint : Far;
-    const bool bOnTarget = AimError <= 5 || Hit.GetActor() == Player;
-    const float LandingYaw = Guard->GetActorRotation().Yaw + (Guard->bIsTurning ? Guard->TurnAngle * (1.f - Guard->TurnProgress) : 0.f);
-    if (Aim == EGuardAim::Track && Now >= AimDeadline && bOnTarget &&
-        FMath::Abs(FMath::FindDeltaAngleDegrees(LandingYaw, BarrelYaw)) <= Guard->UpperLimit + 1.f)
+
+    ActiveAttackEffect->SetActorLocationAndRotation(Start, Direction.Rotation());
+    if (Aim == EGuardAim::Track && Now >= TrackingEndsAt)
     {
-        LockedDirection = Direction;
-        Aim = EGuardAim::Lock;
-        AimDeadline = Now + Guard->LockTime;
+        const float AimError = FMath::Abs(FMath::FindDeltaAngleDegrees(BarrelYaw, Target.Yaw));
+        const bool bOnTarget = AimError <= 5.f || Trace(Start, Start + Direction * Guard->ShotRange).GetActor() == Player;
+        const float LandingYaw = Guard->GetActorRotation().Yaw
+            + (Guard->bIsTurning ? Guard->TurnAngle * (1.f - Guard->TurnProgress) : 0.f);
+        if (bOnTarget && FMath::Abs(FMath::FindDeltaAngleDegrees(LandingYaw, BarrelYaw)) <= Guard->UpperLimit + 1.f)
+        {
+            LockedDirection = Direction;
+            Aim = EGuardAim::Lock;
+        }
     }
-    Guard->ShowBeam(End,Direction,Aim == EGuardAim::Lock);
+}
+
+bool ARangedGuardController::StartAttackEffect(const FTransform& Transform)
+{
+    const TSubclassOf<AActor> EffectClass = APistolShot::GetGuardAttackEffectClass();
+    if (!EffectClass) return false;
+
+    const FName HandlerName = GET_FUNCTION_NAME_CHECKED(ARangedGuardController, HandleAttackRelease);
+    const FMulticastDelegateProperty* Release = FindFProperty<FMulticastDelegateProperty>(EffectClass.Get(), TEXT("OnAttackRelease"));
+    if (!Release || !Release->SignatureFunction || !Release->SignatureFunction->IsSignatureCompatibleWith(FindFunctionChecked(HandlerName)))
+    {
+        UE_LOG(LogTemp, Error, TEXT("%s requires OnAttackRelease with one Actor argument."), *EffectClass->GetName());
+        return false;
+    }
+
+    AActor* Effect = GetWorld()->SpawnActorDeferred<AActor>(EffectClass, Transform, Guard, Guard,
+        ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+    if (!Effect) return false;
+
+    FScriptDelegate Callback;
+    Callback.BindUFunction(this, HandlerName);
+    Release->AddDelegate(Callback, Effect, Release->ContainerPtrToValuePtr<void>(Effect));
+    ActiveAttackEffect = Effect;
+    Effect->FinishSpawning(Transform);
+    if (!IsValid(Effect)) return false;
+    Effect->AttachToComponent(Guard->Muzzle, FAttachmentTransformRules::KeepWorldTransform);
+    return true;
+}
+
+void ARangedGuardController::HandleAttackRelease(AActor* AttackEffect)
+{
+    if (!IsValid(AttackEffect) || AttackEffect != ActiveAttackEffect.Get() || !IsValid(Guard)
+        || Guard->Vitals->Health <= 0.f || State != EGuardState::Combat) return;
+
+    ActiveAttackEffect.Reset();
+    Aim = EGuardAim::Idle;
+    const double Now = GetWorld()->GetTimeSeconds();
+    const float Variation = FMath::Max(0.f, Guard->CooldownVariation);
+    NextAim = Now + FMath::Max(0.f, Guard->Cooldown + FMath::FRandRange(-Variation, Variation));
+    APistolShot::ResolveGuardAttack(Guard, *AttackEffect, Guard->ShotRange, Guard->ShotDamage, Guard->GetMesh(), Guard->RecoilPitch);
+    if (bCanSeePlayer && IsValid(PlayerHealth) && PlayerHealth->Health > 0.f && Now < NextAim) BeginOrbit();
 }
 void ARangedGuardController::BeginOrbit()
 {
@@ -601,7 +642,11 @@ void ARangedGuardController::Tick(float Dt)
         if (Offset.SizeSquared2D() > KINDA_SMALL_NUMBER) SeenYaw = Offset.Rotation().Yaw;
         bHasLastSeen = true;
     }
-    else if (bCanSeePlayer) { LostAt = Now; CancelAim(); }
+    else if (bCanSeePlayer)
+    {
+        LostAt = Now;
+        if (State != EGuardState::Combat) CancelAim();
+    }
     const bool PreviouslyVisible = bCanSeePlayer;
     bCanSeePlayer = Seen;
     if (Seen && State == EGuardState::Patrol) ChangeGuardState(EGuardState::Suspicious);
@@ -621,7 +666,10 @@ void ARangedGuardController::Tick(float Dt)
     }
     if (State == EGuardState::Suspicious) Guard->UpdateLook(SeenYaw, Guard->ObserveThreshold, Dt, true);
     if (State == EGuardState::Search && Seen) ChangeGuardState(EGuardState::Combat);
-    if (State == EGuardState::Combat && !Seen && Now - LostAt >= Guard->SearchDelay)
+    const bool bCanShootLastSeen = State == EGuardState::Combat && bHasLastSeen
+        && FVector::DistSquared(Guard->Muzzle->GetComponentLocation(), LastSeenLocation) <= FMath::Square(double(Guard->ShotRange));
+    if (State == EGuardState::Combat && !Seen && !bCanShootLastSeen && !ActiveAttackEffect.IsValid()
+        && Now - LostAt >= Guard->SearchDelay)
         ChangeGuardState(EGuardState::Search);
     if (State == EGuardState::Combat && Now < NextAim)
         UpdateOrbit(Seen, Dt);
@@ -630,7 +678,7 @@ void ARangedGuardController::Tick(float Dt)
         StopOrbit();
         float AimYaw = SeenYaw;
         if (Aim == EGuardAim::Lock) AimYaw = LockedDirection.Rotation().Yaw;
-        else if (Seen)
+        else if (bHasLastSeen)
         {
             // Solve the barrel bearing about the spine pivot. Using a ray from last frame's
             // muzzle to steer the next frame overshoots badly when the player is close.
@@ -644,11 +692,11 @@ void ARangedGuardController::Tick(float Dt)
                 AimYaw = ToTarget.Rotation().Yaw - FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(Lateral / Radius, -1.f, 1.f)));
             // Compensate the pose evaluation delay only for continuous visible motion.
             const float DeltaYaw = FMath::FindDeltaAngleDegrees(PreviousSeenYaw, SeenYaw);
-            if (PreviouslyVisible && Dt > SMALL_NUMBER && FMath::Abs(DeltaYaw) <= 720.f * Dt)
+            if (Seen && PreviouslyVisible && Dt > SMALL_NUMBER && FMath::Abs(DeltaYaw) <= 720.f * Dt)
                 AimYaw += FMath::Clamp(DeltaYaw * (1.f + .022f / Dt), -20.f, 20.f);
         }
         Guard->UpdateLook(AimYaw, Guard->UpperLimit, Dt, Aim != EGuardAim::Lock, false, true);
-        if (Seen) Attack(Now);
+        if (Seen || bCanShootLastSeen || ActiveAttackEffect.IsValid()) Attack(Now);
     }
     if (State == EGuardState::Search)
     {
